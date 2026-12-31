@@ -8,6 +8,7 @@ mod crx;
 mod dark;
 mod down;
 mod find;
+mod float;
 mod home;
 mod input;
 mod otp;

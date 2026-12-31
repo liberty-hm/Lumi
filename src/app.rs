@@ -41,7 +41,7 @@ use crate::{
     crx::{self, Pack},
     dark::{self, Styles},
     down::{self, Downs},
-    find, home, update,
+    find, float, home, update,
     fatal, input, warn,
     otp::{self, Otp},
     pass::{Offer, Passes, Typed},
@@ -744,6 +744,10 @@ impl App {
                 let Ok(web) = (unsafe { ctl.CoreWebView2() }) else { return };
                 // Окно пока скрыто; включаем отрисовку явно, когда его показываем, иначе WebView2 её не начнёт
                 let _ = unsafe { ctl.SetIsVisible(false) };
+                let mut engine = 0;
+                if unsafe { web.BrowserProcessId(&mut engine) }.is_ok() {
+                    float::watch(engine);
+                }
                 let _ = profile::list_extensions(&web, &self.bus);
                 self.shell_ctl = Some(View { ctl, web });
                 self.apply_settings();
