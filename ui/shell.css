@@ -98,6 +98,7 @@ body { grid-template-columns: minmax(0, 1fr);
 #dock { margin-right: 30px; }
 /* Тёмный режим сайтов: луна закрашена; на сайте-исключении — только контур */
 #moon svg { fill: transparent; transition: fill .25s, color .25s; }
+#grab.on { color: var(--accent); }
 #moon.on { color: var(--accent); }
 #moon.on:not(.part) svg { fill: currentColor; }
 /* Щит бледнеет, когда реклама разрешена: на этом сайте или везде */

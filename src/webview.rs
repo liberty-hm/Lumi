@@ -86,6 +86,10 @@ pub enum Ev {
     Login(u64, String, String),
     /// Есть ли на новой странице поле пароля
     LoginLeft(u64, bool),
+    /// Перевести выделенное на этой вкладке
+    Translate(u64, String),
+    /// Выделено для копирования: вкладка, какой это был раз и текст; `None` — выделить здесь нельзя
+    Grabbed(u64, u64, Option<String>),
     /// Чем кончилась вставка пароля
     Logged(String),
     /// Сайт спрашивает, и страница ждёт ответа
@@ -539,6 +543,31 @@ pub fn fill(web: &ICoreWebView2, id: u64, code: &str, host: &str, bus: &Bus) -> 
         Ok(())
     }));
     unsafe { web.ExecuteScript(&HSTRING::from(call), &done) }
+}
+
+/// Выполняет `js` в отдельном мире страницы: сайт этого не видит и вмешаться не может
+fn aside(web: &ICoreWebView2, js: String, then: impl FnOnce(serde_json::Value) + 'static) {
+    use {crate::bubble::ask, serde_json::json};
+    let w = web.clone();
+    ask(web, "", "Page.getFrameTree", &json!({}), move |v| {
+        let web = w.clone();
+        ask(&w, "", "Page.createIsolatedWorld", &json!({"frameId": v["frameTree"]["frame"]["id"], "worldName": "lumi"}), move |v| {
+            ask(&web, "", "Runtime.evaluate", &json!({"expression": js, "contextId": v["executionContextId"], "awaitPromise": true, "returnByValue": true}), then);
+        });
+    });
+}
+
+/// Ждёт, пока на странице выделят текст
+pub fn grab(web: &ICoreWebView2, id: u64, n: u64, bus: &Bus) {
+    let bus = bus.clone();
+    aside(web, script(include_str!("../ui/grab.js")), move |v| {
+        let barred = v["result"]["subtype"] == "null";
+        bus.send(Ev::Grabbed(id, n, (!barred).then(|| v["result"]["value"].as_str().unwrap_or("").to_owned())));
+    });
+}
+
+pub fn ungrab(web: &ICoreWebView2) {
+    aside(web, "globalThis.lumiStop?.()".into(), |_| {});
 }
 
 /// Окно, которое открыл сайт: на первой его странице подключённых скриптов нет и сообщения оттуда не приходят.

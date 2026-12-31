@@ -120,26 +120,31 @@ impl Drop for Net {
 }
 
 fn download(url: &str) -> Res<Vec<u8>> {
-    request(url, MAX_PACK, None)
+    request(url, MAX_PACK, None, None)
 }
 
 /// Таблица стилей с чужого сайта: без cookies и паролей, и ничего, кроме CSS
 pub fn css(url: &str) -> Option<String> {
-    request(url, 4 << 20, Some("text/css")).ok().map(|d| String::from_utf8_lossy(&d).into_owned())
+    request(url, 4 << 20, Some("text/css"), None).ok().map(|d| String::from_utf8_lossy(&d).into_owned())
 }
 
 /// Любой файл известного вида; пустой `kind` — вид не важен. Ничего о пользователе не отправляет
 pub fn get(url: &str, limit: usize, kind: &str) -> Res<Vec<u8>> {
-    request(url, limit, Some(kind))
+    request(url, limit, Some(kind), None)
+}
+
+/// Отправить поля формы и получить ответ
+pub fn post(url: &str, form: &str, limit: usize, kind: &str) -> Res<Vec<u8>> {
+    request(url, limit, Some(kind), Some(form))
 }
 
 /// Список правил для блокировщика рекламы
 pub fn plain(url: &str) -> Option<String> {
-    request(url, 24 << 20, Some("text/plain")).ok().map(|d| String::from_utf8_lossy(&d).into_owned())
+    request(url, 24 << 20, Some("text/plain"), None).ok().map(|d| String::from_utf8_lossy(&d).into_owned())
 }
 
 /// `only` — вид содержимого, который согласны принять; такие запросы идут от имени страницы, поэтому ничего о пользователе не несут
-fn request(url: &str, limit: usize, only: Option<&str>) -> Res<Vec<u8>> {
+fn request(url: &str, limit: usize, only: Option<&str>, form: Option<&str>) -> Res<Vec<u8>> {
     let url = url.split('#').next().unwrap_or(url);
     let fail = |e: windows::core::Error| format!("магазин не отвечает ({:#x})", e.code().0);
     let open = |h: *mut core::ffi::c_void| if h.is_null() { Err(fail(windows::core::Error::from_thread())) } else { Ok(Net(h)) };
@@ -155,7 +160,7 @@ fn request(url: &str, limit: usize, only: Option<&str>) -> Res<Vec<u8>> {
         let link = open(WinHttpConnect(session.0, &HSTRING::from(host), port, 0))?;
         // Перенаправление с https на http WinHTTP по умолчанию не выполняет
         let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
-        let ask = open(WinHttpOpenRequest(link.0, w!("GET"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags))?;
+        let ask = open(WinHttpOpenRequest(link.0, if form.is_some() { w!("POST") } else { w!("GET") }, &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags))?;
         if only.is_some() {
             let _ = WinHttpSetTimeouts(session.0, 5000, 5000, 5000, 8000);
             let off = (WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION).to_le_bytes();
@@ -163,7 +168,9 @@ fn request(url: &str, limit: usize, only: Option<&str>) -> Res<Vec<u8>> {
             // Сжатый ответ WinHTTP распакует сам
             let _ = WinHttpSetOption(Some(ask.0), WINHTTP_OPTION_DECOMPRESSION, Some(&(WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE).to_le_bytes()));
         }
-        WinHttpSendRequest(ask.0, None, None, 0, 0, 0).map_err(fail)?;
+        let head: Vec<u16> = "Content-Type: application/x-www-form-urlencoded;charset=utf-8".encode_utf16().collect();
+        let body = form.unwrap_or("");
+        WinHttpSendRequest(ask.0, form.map(|_| &head[..]), form.map(|f| f.as_ptr().cast()), body.len() as u32, body.len() as u32, 0).map_err(fail)?;
         WinHttpReceiveResponse(ask.0, std::ptr::null_mut()).map_err(fail)?;
         let (mut status, mut size) = (0u32, 4u32);
         WinHttpQueryHeaders(ask.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some((&raw mut status).cast()), &mut size, std::ptr::null_mut()).map_err(fail)?;

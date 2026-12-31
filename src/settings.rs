@@ -7,7 +7,7 @@ fn defaults() -> Map<String, Value> {
     let v = json!({
         "theme": "violet", "accent": "", "glass": 88, "wallpaper": "doodles", "wall": 80, "bar": true, "motion": true, "sites": true, "pages": "auto", "ads": true,
         "dark": "off", "dark_bright": 100, "dark_contrast": 100, "dark_sepia": 0,
-        "engine": "google", "restore": true, "history": true, "sleep": 5, "tracking": "balanced", "update": true, "passwords": true,
+        "engine": "google", "restore": true, "history": true, "sleep": 5, "tracking": "balanced", "update": true, "passwords": true, "translate": "ru",
     });
     let Value::Object(m) = v else { unreachable!() };
     m
@@ -30,6 +30,7 @@ fn valid(key: &str, v: &Value) -> bool {
         "dark_bright" | "dark_contrast" => within(50, 150),
         "dark_sepia" => within(0, 100),
         "engine" => crate::input::ENGINES.iter().any(|(id, _)| Some(*id) == v.as_str()),
+        "translate" => one_of(&["ru", "uk", "en"]),
         "tracking" => one_of(&["none", "basic", "balanced", "strict"]),
         "passwords" | "update" | "ads" | "bar" | "motion" | "sites" | "restore" | "history" => v.is_boolean(),
         _ => false,

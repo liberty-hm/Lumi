@@ -111,6 +111,7 @@ function render(s: State & Shared) {
   if (pageKey && shown.length > omni.tabs.length) turnWall();
   omni.tabs = shown;
   omni.active = tab;
+  $("grab").classList.toggle("on", shared!.grab);
   if (switched) { resetFields(); closeMenu(); }
   loading = !!tab?.loading;
   document.body.className = `${s.maximized ? "maximized " : ""}${loading ? "loading" : ""}${tab?.private ? " private" : ""}${tab && !tab.inner ? " paged" : ""}`;
@@ -280,6 +281,7 @@ $("reload").onclick = () => send("act", { text: loading ? "stop" : "reload" });
 $("tabs").addEventListener("wheel", (e) => { $("tabs").scrollLeft += e.deltaY || e.deltaX; }, { passive: true });
 $("star").onclick = (e) => { e.preventDefault(); send("act", { text: "bookmark" }); };
 $("get").onclick = () => { if (menuAgain($("get"))) return; if (shopStep === "have") extMenu($("plugins")); else send("store_get"); };
+$("grab").onclick = () => { closeMenu(); send("act", { text: "grab" }); };
 $("codes").onclick = () => { if (!menuAgain($("codes"))) send("otp"); };
 $("moon").onclick = () => { closeMenu(); send("dark"); };
 $("moon").oncontextmenu = moonMenu;
@@ -331,6 +333,7 @@ host.addEventListener("message", (e: any) => {
   else if (m.t === "bye") windowCloses();
   else if (m.t === "notice") notice(m.text);
   else if (m.t === "otp") gotCodes(m);
+  else if (m.t === "tr") gotTranslated(m);
   else if (m.t === "logins") gotLogins(m);
   else if (m.t === "pass") gotPass(m);
   else if (m.t === "otp_no") { notice(m.text); if (shown.startsWith("[") && section === "otp") redraw(); }

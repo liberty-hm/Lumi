@@ -18,6 +18,7 @@ mod rim;
 mod settings;
 mod store;
 mod tools;
+mod translate;
 mod update;
 mod webview;
 

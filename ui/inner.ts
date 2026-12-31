@@ -6,7 +6,7 @@ interface Settings {
 }
 interface Ext { id: string; name: string; on: boolean; dir: string; store: boolean; info: { version?: string; about?: string; popup?: string; options?: string; icon?: string; name?: string; powers?: string[] } }
 interface Right { from: string; kind: number; say: string; yes: boolean }
-interface Shared { passes: PassName[]; pass_never: string[]; ask: Talk | null; zoom: number; rights: Right[]; home: boolean; fresh: { on: boolean; ready: string | null; busy: boolean; say: string }; solid: boolean; ads: { n: number; here: boolean; free: string[]; ready: boolean; busy: boolean; failed: boolean; age: number | null }; settings: Settings; extensions: Ext[]; downloads: string; version: string; dark: boolean; lit: boolean; bright: string[]; otp: { id: number; issuer: string; name: string; site: string }[]; otp_lock: boolean; otp_saved: boolean }
+interface Shared { grab: boolean; passes: PassName[]; pass_never: string[]; ask: Talk | null; zoom: number; rights: Right[]; home: boolean; fresh: { on: boolean; ready: string | null; busy: boolean; say: string }; solid: boolean; ads: { n: number; here: boolean; free: string[]; ready: boolean; busy: boolean; failed: boolean; age: number | null }; settings: Settings; extensions: Ext[]; downloads: string; version: string; dark: boolean; lit: boolean; bright: string[]; otp: { id: number; issuer: string; name: string; site: string }[]; otp_lock: boolean; otp_saved: boolean }
 
 const themes: [string, string][] = [["violet", "Фиолетовая"], ["midnight", "Полночь"], ["forest", "Лес"], ["rose", "Роза"], ["graphite", "Графит"], ["light", "Светлая"]];
 const engines: [string, string][] = [["google", "Google"], ["yandex", "Яндекс"], ["duckduckgo", "DuckDuckGo"], ["bing", "Bing"]];

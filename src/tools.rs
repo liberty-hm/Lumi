@@ -329,6 +329,18 @@ pub fn menu(env: &ICoreWebView2Environment, c: &ICoreWebView2Controller, id: u64
                 let what = What::At(f64::from(at.x) / scale / zoom, f64::from(at.y) / scale / zoom);
                 let items = a.MenuItems()?;
                 tidy(&items)?;
+                let target = a.ContextMenuTarget()?;
+                let phrase = if flag(|p| target.HasSelection(p)) { text(|p| target.SelectionText(p)).trim().to_owned() } else { String::new() };
+                if !phrase.is_empty() {
+                    let item = env.CreateContextMenuItem(w!("Перевести"), None, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND)?;
+                    let (b, said, mut t) = (bus.clone(), phrase.clone(), 0i64);
+                    item.add_CustomItemSelected(&CustomItemSelectedEventHandler::create(Box::new(move |_, _| { b.send(Ev::Translate(id, said.clone())); Ok(()) })), &mut t)?;
+                    // Рядом с «Копировать»: выделенное обычно ради этого и щёлкают
+                    let mut all = 0;
+                    items.Count(&mut all)?;
+                    let after = (0..all).find(|i| items.GetValueAtIndex(*i).is_ok_and(|i| text(|p| i.Name(p)) == "copy")).map_or(0, |i| i + 1);
+                    items.InsertValueAtIndex(after, &item)?;
+                }
                 let mut count = 0;
                 items.Count(&mut count)?;
                 let line = env.CreateContextMenuItem(PCWSTR::null(), None, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR)?;
@@ -346,7 +358,7 @@ pub fn menu(env: &ICoreWebView2Environment, c: &ICoreWebView2Controller, id: u64
                     let names = (0..=count).filter_map(|i| items.GetValueAtIndex(i).ok()).map(|i| text(|p| i.Name(p)) + "|" + &text(|p| i.Label(p)));
                     eprintln!("меню: {}", names.collect::<Vec<_>>().join(", "));
                     a.SetHandled(true)?;
-                    bus.send(Ev::Inspect(id, what));
+                    bus.send(if phrase.is_empty() { Ev::Inspect(id, what) } else { Ev::Translate(id, phrase) });
                 }
                 Ok(())
             })),

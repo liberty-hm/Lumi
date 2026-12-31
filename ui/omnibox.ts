@@ -7,6 +7,7 @@ const actions: [string, string, string, string, boolean][] = [
   ["private", "mask", "Вкладка инкогнито", "Ctrl Shift T", false],
   ["downloads", "down", "Загрузки", "Ctrl J", false],
   ["find", "search", "Найти на странице", "Ctrl F", true],
+  ["grab", "grab", "Скопировать выделением", "", true],
   ["pip", "float", "Видео поверх окон", "", true],
   ["tools", "code", "Инструменты разработчика", "F12", true],
   ["fullscreen", "full", "Во весь экран", "F11", false],

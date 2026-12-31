@@ -41,7 +41,7 @@ use crate::{
     crx::{self, Pack},
     dark::{self, Styles},
     down::{self, Downs},
-    find, float, home, update,
+    find, float, home, translate, update,
     fatal, input, warn,
     otp::{self, Otp},
     pass::{Offer, Passes, Typed},
@@ -317,6 +317,13 @@ struct App {
     passes: Passes,
     /// Спросить, сохранить ли пароль
     offers: Vec<Offer>,
+    /// Ждём, пока на этой вкладке выделят текст: он сразу скопируется
+    grab: Option<(u64, u64)>,
+    grabs: u64,
+    /// Что переводим, чем это кончилось и откуда ждём ответ
+    phrase: String,
+    translated: String,
+    translating: Option<Receiver<Option<translate::Done>>>,
     /// Сайт, чью страницу сняли, чтобы найти QR
     otp_from: String,
     /// Вкладка, содержимое которой доигрывает уход, и время, когда её закрыть
@@ -532,6 +539,11 @@ pub fn run(dir: PathBuf) -> ! {
         otp: Otp::load(&store),
         passes: Passes::load(&store),
         offers: vec![],
+        grab: None,
+        grabs: 0,
+        phrase: String::new(),
+        translated: String::new(),
+        translating: None,
         otp_from: String::new(),
         closing: None,
         bubble: None,
@@ -710,6 +722,7 @@ impl App {
 
     fn drain(&mut self) {
         self.fetched();
+        self.translation_came();
         match self.otp.answer() {
             Some(Ok(then)) => self.message(&then),
             Some(Err(why)) => self.post(json!({"t": "otp_no", "text": why})),
@@ -858,6 +871,23 @@ impl App {
                 }
             }
             Ev::LoginLeft(id, false) => self.offer_login(id),
+            Ev::Translate(id, said) => {
+                if self.active == Some(id) {
+                    self.phrase = said.chars().take(translate::MOST).collect();
+                    self.focus_shell();
+                    self.translate(None);
+                }
+            }
+            Ev::Grabbed(id, n, got) => {
+                if self.grab.take_if(|g| *g == (id, n)).is_some() {
+                    self.push = true;
+                    match got.as_deref() {
+                        None => self.notice("Здесь выдели текст как обычно и нажми Ctrl+C"),
+                        Some("") => self.notice("Копирование выключено"),
+                        Some(t) => self.copy_text(t),
+                    }
+                }
+            }
             Ev::Logged(what) => match what.as_str() {
                 "all" => {}
                 "name" => self.notice("Имя вписано. Пароль впишу на следующем шаге, щёлкни по его полю"),
@@ -1393,6 +1423,7 @@ impl App {
                     "tools" => self.shortcut(Shortcut::Tools(What::Open)),
                     "find" => self.shortcut(Shortcut::Find),
                     "pip" => self.float_video(),
+                    "grab" => self.grab_text(),
                     "downloads" => self.shortcut(Shortcut::Downloads),
                     _ => {}
                 }
@@ -1435,6 +1466,18 @@ impl App {
                     self.focus();
                 }
             }
+            "tr" => {
+                if let Some(to) = m["to"].as_str() && self.settings.set("translate", to.into()) {
+                    let _ = self.store.set("settings", &self.settings.json().to_string());
+                    self.translate(Some(to));
+                }
+            }
+            "tr_copy" => self.copy_text(&self.translated),
+            "tr_site" => {
+                let some: String = self.phrase.chars().take(1500).collect();
+                let id = self.add_tab(format!("https://translate.google.com/?sl=auto&tl={}&op=translate&text={}", self.settings.str("translate"), translate::escape(&some)), None, self.active);
+                self.activate(id);
+            }
             "pass_show" => {
                 if let Some(p) = self.passes.get(id) {
                     self.post(json!({"t": "pass", "id": id, "password": p.password}));
@@ -1442,7 +1485,7 @@ impl App {
             }
             "pass_copy" => {
                 let Some(p) = self.passes.get(id) else { return };
-                let done = if in_background() { self.post(json!({"t": "copied", "text": p.password})); true } else { otp::copy(hwnd(&self.window), &p.password) };
+                let done = if in_background() { self.post(json!({"t": "copied", "text": p.password})); true } else { otp::copy(hwnd(&self.window), &p.password, true) };
                 self.notice(if done { "Пароль скопирован" } else { "Буфер обмена занят другой программой, попробуй ещё раз" });
             }
             "pass_remove" => {
@@ -1528,7 +1571,7 @@ impl App {
     fn copy_code(&self, id: u64, said: &str) {
         let Some(code) = self.otp.code(id) else { return };
         // Проверки не трогают буфер обмена того, кто работает за компьютером
-        let done = if in_background() { self.post(json!({"t": "copied", "text": code})); true } else { otp::copy(hwnd(&self.window), &code) };
+        let done = if in_background() { self.post(json!({"t": "copied", "text": code})); true } else { otp::copy(hwnd(&self.window), &code, true) };
         self.notice(if done { said } else { "Буфер обмена занят другой программой, попробуй ещё раз" });
     }
 
@@ -1539,6 +1582,9 @@ impl App {
             return;
         }
         self.finish_closing();
+        if k == Shortcut::Escape && self.grab.is_some() {
+            return self.ungrab();
+        }
         match k {
             Shortcut::NewTab => {
                 // Вторая пустая вкладка подряд ни к чему
@@ -1792,6 +1838,9 @@ impl App {
         }
         if self.fullscreen && self.active != Some(id) {
             self.set_fullscreen(false);
+        }
+        if self.grab.is_some_and(|g| g.0 != id) {
+            self.ungrab();
         }
         if self.active != Some(id) {
             self.close_bubble();
@@ -2884,6 +2933,62 @@ impl App {
         }
     }
 
+    // ---- копирование выделением и перевод
+
+    fn copy_text(&self, text: &str) {
+        let done = if in_background() { self.post(json!({"t": "copied", "text": text})); true } else { otp::copy(hwnd(&self.window), text, false) };
+        self.notice(if done { "Скопировано" } else { "Буфер обмена занят другой программой, попробуй ещё раз" });
+    }
+
+    fn grab_text(&mut self) {
+        if self.grab.is_some() {
+            return self.ungrab();
+        }
+        let Some((id, web)) = self.active.and_then(|id| self.tab(id)).filter(|t| !t.inner() && !t.blank()).and_then(|t| Some((t.id, t.view.as_ref()?.web.clone()))) else {
+            return self.notice("Открой сайт и выдели текст на нём");
+        };
+        self.grabs += 1;
+        self.grab = Some((id, self.grabs));
+        webview::grab(&web, id, self.grabs, &self.bus);
+        self.focus();
+        self.notice("Выдели текст, и он сразу скопируется. Передумаешь — Esc");
+        self.push = true;
+    }
+
+    fn ungrab(&mut self) {
+        if let Some((id, _)) = self.grab.take() {
+            if let Some(v) = self.tab(id).and_then(|t| t.view.as_ref()) {
+                webview::ungrab(&v.web);
+            }
+            self.push = true;
+        }
+    }
+
+    /// `to` — язык выбрали сами; иначе текст, который уже на нужном языке, переведём в обратную сторону
+    fn translate(&mut self, to: Option<&str>) {
+        let (text, exact, to) = (self.phrase.clone(), to.is_some(), to.unwrap_or(self.settings.str("translate")).to_owned());
+        let ((tx, rx), wake) = (channel(), self.bus.waker());
+        std::thread::spawn(move || {
+            let _ = tx.send(translate::run(&text, &to, exact));
+            let _ = wake.send_event(());
+        });
+        // Ответ на прежнюю просьбу больше не нужен
+        self.translating = Some(rx);
+        self.post(json!({"t": "tr", "busy": true}));
+    }
+
+    fn translation_came(&mut self) {
+        let Some(got) = self.translating.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        self.translating = None;
+        match got {
+            Some(d) => {
+                self.post(json!({"t": "tr", "from": d.from, "to": d.to, "text": d.text}));
+                self.translated = d.text;
+            }
+            None => self.post(json!({"t": "tr", "bad": true})),
+        }
+    }
+
     // ---- видео поверх окон
 
     fn float_video(&self) {
@@ -3341,7 +3446,7 @@ impl App {
         let zoom = self.active.and_then(|id| self.tab(id)).and_then(|t| t.view.as_ref()).map_or(100, |v| (factor(v) * 100.0).round() as i32);
         let fresh = json!({"on": update::source().is_some(), "ready": self.fresh.as_ref().map(|r| &r.version), "busy": self.looking.is_some(), "say": self.looked});
         self.post(json!({
-            "ask": ask, "zoom": zoom, "rights": self.rights, "home": self.home, "fresh": fresh, "ads": ads, "t": "state", "solid": self.solid, "dark": self.dark_on(), "lit": lit, "bright": self.lit, "otp": self.otp.names(), "passes": self.passes.names(), "pass_never": self.passes.never, "otp_lock": self.otp.lock, "otp_saved": self.otp.saved, "shop": shop, "tabs": self.tabs_json(), "active": self.active, "back": back, "forward": forward,
+            "grab": self.grab.is_some(), "ask": ask, "zoom": zoom, "rights": self.rights, "home": self.home, "fresh": fresh, "ads": ads, "t": "state", "solid": self.solid, "dark": self.dark_on(), "lit": lit, "bright": self.lit, "otp": self.otp.names(), "passes": self.passes.names(), "pass_never": self.passes.never, "otp_lock": self.otp.lock, "otp_saved": self.otp.saved, "shop": shop, "tabs": self.tabs_json(), "active": self.active, "back": back, "forward": forward,
             "maximized": self.window.is_maximized(), "top": top, "tiles": if start { self.tiles() } else { vec![] }, "closed": closed, "bar": self.bar(), "reopen": !self.closed.is_empty(), "starred": starred,
             "settings": self.settings.json(), "extensions": self.extensions_json, "downloads": downloads, "version": env!("CARGO_PKG_VERSION"),
         }));

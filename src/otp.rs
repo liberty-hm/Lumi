@@ -526,8 +526,8 @@ fn verify(window: isize) -> Result<(), &'static str> {
     if ask() == Ok(UserConsentVerificationResult::Verified) { Ok(()) } else { Err("Не подтверждено") }
 }
 
-/// Кладёт код в буфер обмена, минуя журнал буфера и синхронизацию с другими устройствами
-pub fn copy(window: HWND, text: &str) -> bool {
+/// Кладёт текст в буфер обмена. Тайное — минуя журнал буфера и синхронизацию с другими устройствами
+pub fn copy(window: HWND, text: &str, secret: bool) -> bool {
     unsafe {
         // Буфер может на мгновение держать другая программа
         if !(0..10).any(|i| { if i > 0 { std::thread::sleep(Duration::from_millis(10)) } OpenClipboard(Some(window)).is_ok() }) {
@@ -542,8 +542,9 @@ pub fn copy(window: HWND, text: &str) -> bool {
             SetClipboardData(format, Some(HANDLE(m.0))).map(drop)
         };
         let _ = EmptyClipboard();
-        for name in [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("CanIncludeInClipboardHistory"), w!("CanUploadToCloudClipboard")] {
-            let _ = put(RegisterClipboardFormatW(name), &0u32.to_le_bytes());
+        let hide = [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("CanIncludeInClipboardHistory"), w!("CanUploadToCloudClipboard")];
+        for name in hide.iter().filter(|_| secret) {
+            let _ = put(RegisterClipboardFormatW(*name), &0u32.to_le_bytes());
         }
         let wide: Vec<u8> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
         let ok = put(13, &wide).is_ok();
