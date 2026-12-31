@@ -1,18 +1,11 @@
 /** Вопросы сайтов, поиск по странице, масштаб и обновление. */
-interface Talk { n: number; kind: "allow" | "alert" | "confirm" | "prompt" | "leave" | "login"; from: string; say?: string; text?: string; open?: boolean; many?: boolean }
+interface Talk { n: number; kind: "allow" | "alert" | "confirm" | "prompt" | "leave" | "login" | "save"; from: string; known?: boolean; say?: string; text?: string; open?: boolean; many?: boolean }
 
 const svgSpan = (name: string) => { const s = el("span", "good"); s.append(svg(name)); return s; };
 
 // ---- вопросы сайтов
 
 let talking: Talk | null = null;
-
-function field(name: string, type = "text", value = "") {
-  const i = document.createElement("input");
-  Object.assign(i, { type, value, name, placeholder: name, spellcheck: false, autocomplete: "off", className: "field part" });
-  i.setAttribute("aria-label", name);
-  return i;
-}
 
 /** Показывает вопрос открытой вкладки. Щелчок мимо его не закрывает: страница ждёт ответа */
 function drawTalk(a: Talk | null) {
@@ -26,10 +19,12 @@ function drawTalk(a: Talk | null) {
   const head = el("div", "from part"), side = el("div", "acts"), fields: HTMLInputElement[] = [];
   head.append(siteIcon(omni.active?.url ?? "", omni.active?.icon), el("b", "cut", a.from || "Эта страница"));
   let hush: HTMLInputElement | null = null, yes = () => reply(true), no = () => reply(false);
-  const say = el("p", "part", { allow: `Просит доступ: ${a.say}`, leave: "Уйти со страницы? Введённое на ней может не сохраниться", login: a.open ? "Просит имя и пароль. Соединение не защищено, пароль могут увидеть по дороге" : "Просит имя и пароль" }[a.kind as string] ?? a.say);
+  const say = el("p", "part", { save: a.known ? "Пароль изменился. Обновить сохранённый?" : "Сохранить пароль для этого сайта?", allow: `Просит доступ: ${a.say}`, leave: "Уйти со страницы? Введённое на ней может не сохраниться", login: a.open ? "Просит имя и пароль. Соединение не защищено, пароль могут увидеть по дороге" : "Просит имя и пароль" }[a.kind as string] ?? a.say);
   const parts: HTMLElement[] = [head, say];
   if (a.kind === "prompt") { fields.push(field("Ответ", "text", a.text)); yes = () => reply(true, { value: fields[0].value }); }
   if (a.kind === "login") { fields.push(field("Имя"), field("Пароль", "password")); yes = () => reply(true, { value: fields[0].value, password: fields[1].value }); }
+  if (a.kind === "save") { fields.push(field("Имя или почта", "text", a.text)); yes = () => reply(true, { value: fields[0].value }); }
+  fields.forEach((f) => f.classList.add("part"));
   parts.push(...fields);
   if (a.many) {
     const l = el("label", "hush part");
@@ -39,6 +34,7 @@ function drawTalk(a: Talk | null) {
     parts.push(l);
   }
   if (a.kind === "allow") side.append(go("Разрешить", () => reply(true, { keep: true }), true), go("Один раз", () => reply(true)), go("Запретить", () => reply(false, { keep: true })));
+  else if (a.kind === "save") side.append(go(a.known ? "Обновить" : "Сохранить", yes, true), go("Не сейчас", no), go("Никогда", () => reply(false, { never: true })));
   else if (a.kind === "alert") side.append(go("Понятно", yes, true));
   else side.append(go({ leave: "Уйти", login: "Войти" }[a.kind as string] ?? "Да", yes, true), go(a.kind === "leave" ? "Остаться" : "Отмена", no));
   parts.push(side);
@@ -56,8 +52,8 @@ function drawTalk(a: Talk | null) {
     if (!throughHole()) play(box, [{ clipPath: SHUT }, { clipPath: OPEN }], 170);
     cascade(box.querySelectorAll(".part"), [{ transform: "translateY(10px)", opacity: 0 }, {}], 260, 26, throughHole() ? 30 : 0);
   }
-  // Вопрос о доступе не отбирает клавиатуру у страницы
-  if (a.kind !== "allow") { const f = fields[0] ?? side.querySelector("button")!; f.focus(); fields[0]?.select(); }
+  // Вопросы о доступе и пароле не отбирают клавиатуру у страницы
+  if (a.kind !== "allow" && a.kind !== "save") { const f = fields[0] ?? side.querySelector("button")!; f.focus(); fields[0]?.select(); }
 }
 
 // ---- поиск по странице: на время занимает место адресной строки

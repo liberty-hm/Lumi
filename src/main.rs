@@ -11,6 +11,7 @@ mod find;
 mod home;
 mod input;
 mod otp;
+mod pass;
 mod profile;
 mod rim;
 mod settings;

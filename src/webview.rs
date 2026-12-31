@@ -82,6 +82,12 @@ pub enum Ev {
     Dark(u64, String),
     /// Процесс страницы упал
     Crashed(u64),
+    /// Вкладка, адрес страницы и что она сообщила о входе
+    Login(u64, String, String),
+    /// Есть ли на новой странице поле пароля
+    LoginLeft(u64, bool),
+    /// Чем кончилась вставка пароля
+    Logged(String),
     /// Сайт спрашивает, и страница ждёт ответа
     Ask(crate::asks::Ask),
     /// Что сайтам разрешено и запрещено
@@ -314,9 +320,15 @@ fn setup_page(c: &ICoreWebView2Controller, id: u64, private: bool, ads: &Rc<Ads>
         guard(&w, bus, move |_| b.send(Ev::Crashed(id)))?;
         crate::down::watch(&w, id, private, bus)?;
         crate::asks::watch(&w, id, bus)?;
+        // Пароли хранит сам Lumi, а подсказки движка легли бы поверх наших
+        let own = w.Settings()?.cast::<ICoreWebView2Settings4>()?;
+        own.SetIsPasswordAutosaveEnabled(false)?;
+        own.SetIsGeneralAutofillEnabled(false)?;
         let b = bus.clone();
         c.add_ZoomFactorChanged(&ZoomFactorChangedEventHandler::create(Box::new(move |_, _| { b.send(Ev::Zoom(id)); Ok(()) })), &mut tok)?;
         w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(STORE_JS), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
+
+        w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(format!("if (window === top && window.chrome?.webview) ({})(chrome.webview.postMessage.bind(chrome.webview))", script(include_str!("../ui/pass.js")).trim())), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
 
         let b = bus.clone();
         w.add_DocumentTitleChanged(&DocumentTitleChangedEventHandler::create(Box::new(move |_, _| { b.send(Ev::Changed(id)); Ok(()) })), &mut tok)?;
@@ -357,10 +369,12 @@ fn setup_page(c: &ICoreWebView2Controller, id: u64, private: bool, ads: &Rc<Ads>
         w.add_WebMessageReceived(
             &WebMessageReceivedEventHandler::create(Box::new(move |_, a| {
                 // Сообщение может прислать и сам сайт; оно лишь ускоряет показ его же вкладки или открывает меню с вопросом
+                let from = a.as_ref().map(|a| text(|p| a.Source(p))).unwrap_or_default();
                 match a.map(|a| text(|p| a.TryGetWebMessageAsString(p))).as_deref() {
                     Some("violet:painted") => b.send(Ev::Painted(id)),
                     Some("violet:install") => b.send(Ev::Store(id, true)),
                     Some("violet:uninstall") => b.send(Ev::Store(id, false)),
+                    Some(m) if m.starts_with("violet:login:") && m.len() < 8000 => b.send(Ev::Login(id, from, m["violet:login:".len()..].to_owned())),
                     Some(m) if m.starts_with("violet:css:") => b.send(Ev::Css(id, m["violet:css:".len()..].to_owned())),
                     _ => {}
                 }
@@ -522,6 +536,58 @@ pub fn fill(web: &ICoreWebView2, id: u64, code: &str, host: &str, bus: &Bus) -> 
     let (bus, host) = (bus.clone(), host.to_owned());
     let done = ExecuteScriptCompletedHandler::create(Box::new(move |_, r| {
         bus.send(Ev::Filled(id, host, r == "true"));
+        Ok(())
+    }));
+    unsafe { web.ExecuteScript(&HSTRING::from(call), &done) }
+}
+
+/// Окно, которое открыл сайт: на первой его странице подключённых скриптов нет и сообщения оттуда не приходят.
+/// Поэтому скрипт запускаем сами, а его сообщения забираем по одному. Странице всё это не видно
+pub fn listen(web: &ICoreWebView2, id: u64, bus: &Bus) {
+    let js = format!(
+        "(() => {{ if (!window.opener) return null; const q = []; let go = null; ({})((m) => {{ m = location.host + ' ' + m; if (go) {{ go(m); go = null; }} else q.push(m); }}); return {{ next: () => new Promise((r) => {{ if (q.length) r(q.shift()); else go = r; }}) }}; }})()",
+        script(include_str!("../ui/pass.js")).trim()
+    );
+    let (w, bus) = (web.clone(), bus.clone());
+    crate::bubble::ask(web, "", "Runtime.evaluate", &serde_json::json!({"expression": js}), move |v| {
+        if let Some(from) = v["result"]["objectId"].as_str() {
+            next_said(w, from.to_owned(), id, bus);
+        }
+    });
+}
+
+/// Ждёт следующее сообщение. Когда страница сменится, ответа не будет, и цепочка закончится сама
+fn next_said(web: ICoreWebView2, from: String, id: u64, bus: Bus) {
+    let w = web.clone();
+    let ask = serde_json::json!({"objectId": from, "functionDeclaration": "function () { return this.next(); }", "awaitPromise": true, "returnByValue": true});
+    crate::bubble::ask(&web, "", "Runtime.callFunctionOn", &ask, move |v| {
+        let Some((host, m)) = v["result"]["value"].as_str().filter(|m| m.len() < 8000).and_then(|m| m.split_once(" violet:login:")) else { return };
+        // Пока сообщение шло, окно могло уйти на другой сайт: чужому паролю там не место
+        let now = text(|p| unsafe { w.Source(p) });
+        if crate::input::host(&now).eq_ignore_ascii_case(host.strip_prefix("www.").unwrap_or(host)) {
+            bus.send(Ev::Login(id, now, m.to_owned()));
+        }
+        next_said(w, from, id, bus);
+    });
+}
+
+/// Осталось ли на странице поле пароля: если да, вход не удался
+pub fn login_left(web: &ICoreWebView2, id: u64, bus: &Bus) -> Result<()> {
+    let bus = bus.clone();
+    let js = "[...document.querySelectorAll('input[type=password]')].some((e) => { const r = e.getBoundingClientRect(); return r.width > 4 && r.height > 4 && getComputedStyle(e).visibility !== 'hidden'; })";
+    let done = ExecuteScriptCompletedHandler::create(Box::new(move |_, r| {
+        bus.send(Ev::LoginLeft(id, r != "false"));
+        Ok(())
+    }));
+    unsafe { web.ExecuteScript(&HSTRING::from(js), &done) }
+}
+
+/// Вписывает имя и пароль, если открыт всё ещё сайт `host`
+pub fn login(web: &ICoreWebView2, user: &str, password: &str, host: &str, bus: &Bus) -> Result<()> {
+    let call = format!("({})({}, {}, {})", script(include_str!("../ui/passfill.js")).trim(), serde_json::json!(user), serde_json::json!(password), serde_json::json!(host));
+    let bus = bus.clone();
+    let done = ExecuteScriptCompletedHandler::create(Box::new(move |_, r| {
+        bus.send(Ev::Logged(r.trim_matches('"').to_owned()));
         Ok(())
     }));
     unsafe { web.ExecuteScript(&HSTRING::from(call), &done) }

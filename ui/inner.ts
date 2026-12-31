@@ -1,12 +1,12 @@
 /** Оформление, меню и страницы самого браузера: настройки и история. */
 interface Settings {
   theme: string; accent: string; glass: number; wallpaper: string; wall: number; motion: boolean; pages: string; engine: string; bar: boolean;
-  update: boolean; sites: boolean; restore: boolean; history: boolean; sleep: number; tracking: string;
+  passwords: boolean; update: boolean; sites: boolean; restore: boolean; history: boolean; sleep: number; tracking: string;
   ads: boolean; dark: string; dark_bright: number; dark_contrast: number; dark_sepia: number;
 }
 interface Ext { id: string; name: string; on: boolean; dir: string; store: boolean; info: { version?: string; about?: string; popup?: string; options?: string; icon?: string; name?: string; powers?: string[] } }
 interface Right { from: string; kind: number; say: string; yes: boolean }
-interface Shared { ask: Talk | null; zoom: number; rights: Right[]; home: boolean; fresh: { on: boolean; ready: string | null; busy: boolean; say: string }; solid: boolean; ads: { n: number; here: boolean; free: string[]; ready: boolean; busy: boolean; failed: boolean; age: number | null }; settings: Settings; extensions: Ext[]; downloads: string; version: string; dark: boolean; lit: boolean; bright: string[]; otp: { id: number; issuer: string; name: string; site: string }[]; otp_lock: boolean; otp_saved: boolean }
+interface Shared { passes: PassName[]; pass_never: string[]; ask: Talk | null; zoom: number; rights: Right[]; home: boolean; fresh: { on: boolean; ready: string | null; busy: boolean; say: string }; solid: boolean; ads: { n: number; here: boolean; free: string[]; ready: boolean; busy: boolean; failed: boolean; age: number | null }; settings: Settings; extensions: Ext[]; downloads: string; version: string; dark: boolean; lit: boolean; bright: string[]; otp: { id: number; issuer: string; name: string; site: string }[]; otp_lock: boolean; otp_saved: boolean }
 
 const themes: [string, string][] = [["violet", "Фиолетовая"], ["midnight", "Полночь"], ["forest", "Лес"], ["rose", "Роза"], ["graphite", "Графит"], ["light", "Светлая"]];
 const engines: [string, string][] = [["google", "Google"], ["yandex", "Яндекс"], ["duckduckgo", "DuckDuckGo"], ["bing", "Bing"]];
@@ -469,6 +469,7 @@ const sections: [string, string, string, (s: Shared) => HTMLElement[]][] = [
       card(el("div", "empty", "Списки: EasyList, EasyPrivacy, RU AdList и uBlock Origin. Движок — adblock-rust из браузера Brave.")),
     ];
   }],
+  ["pass", "lock", "Пароли", passSettings],
   ["otp", "key", "Коды входа", codeSettings],
   ["general", "gear", "Основные", (g) => [card(
     line("Браузер по умолчанию", g.home ? "Ссылки из программ открывает Lumi" : "Чтобы ссылки из программ открывались здесь. Windows попросит подтвердить выбор", ...(g.home ? [svgSpan("check")] : [button("Выбрать Lumi", () => send("home"), "main")])),
@@ -523,7 +524,7 @@ const sections: [string, string, string, (s: Shared) => HTMLElement[]][] = [
 ];
 
 /** Всё, от чего зависит вид страницы настроек; тему и цвет отмечает markLook без перерисовки */
-const settingsKey = () => JSON.stringify([section, { ...shared!.settings, theme: 0, accent: 0 }, shared!.extensions, shared!.downloads, shared!.bright, { ...shared!.ads, n: 0, here: false }, shared!.otp, shared!.otp_lock, shared!.otp_saved, shared!.rights, shared!.home, shared!.fresh]);
+const settingsKey = () => JSON.stringify([section, { ...shared!.settings, theme: 0, accent: 0 }, shared!.extensions, shared!.downloads, shared!.bright, { ...shared!.ads, n: 0, here: false }, shared!.otp, shared!.otp_lock, shared!.otp_saved, shared!.passes, shared!.pass_never, shared!.rights, shared!.home, shared!.fresh]);
 
 function drawSettings() {
   if (!shared) return;

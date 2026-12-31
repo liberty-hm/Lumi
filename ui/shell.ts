@@ -331,6 +331,8 @@ host.addEventListener("message", (e: any) => {
   else if (m.t === "bye") windowCloses();
   else if (m.t === "notice") notice(m.text);
   else if (m.t === "otp") gotCodes(m);
+  else if (m.t === "logins") gotLogins(m);
+  else if (m.t === "pass") gotPass(m);
   else if (m.t === "otp_no") { notice(m.text); if (shown.startsWith("[") && section === "otp") redraw(); }
   else if (m.t === "otp_shut") closeMenu();
   else if (m.t === "qr") qrReady?.();

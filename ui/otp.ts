@@ -24,9 +24,9 @@ let codeTimer = 0;
 const codeRows = () => [...$("menu").querySelectorAll<HTMLElement>(".row.otp")];
 
 /** Пришли коды: открыть окошко или обновить цифры в открытом */
-function gotCodes(m: { list: Code[]; open: boolean }) {
+function gotCodes(m: { list: Code[]; open: boolean; logins: Login[] }) {
   clearTimeout(codeTimer);
-  if (m.open) codeMenu(m.list);
+  if (m.open) codeMenu(m.list, m.logins);
   else {
     if ($("menu").hidden || !codeRows().length) return;
     for (const r of codeRows()) {
@@ -49,7 +49,7 @@ function codeRow(c: Code) {
   return b;
 }
 
-function codeMenu(list: Code[]) {
+function codeMenu(list: Code[], logins: Login[]) {
   const here = pageHost(), rows: HTMLElement[] = [];
   for (const c of list) {
     rows.push(codeRow(c));
@@ -57,12 +57,14 @@ function codeMenu(list: Code[]) {
   }
   if (rows.length && list.some((c) => c.fits) && list.some((c) => !c.fits)) rows.splice(list.filter((c) => c.fits).length * 2, 0, el("hr"));
   popMenu($("codes"), [
+    ...(logins.length ? [...logins.slice(0, 5).map(loginRow), el("hr")] : []),
     ...(rows.length ? rows : [el("div", "empty", "Здесь будут коды для входа на сайты. Включи на сайте двухэтапный вход, и когда он покажет QR-код, нажми «Считать QR».")]),
     el("hr"),
     item("scan", "Считать QR со страницы", "", () => send("otp_scan"), !here),
     item("plus", "Добавить по-другому", "", () => openSection("otp")),
-    item("gear", "Управление кодами", "", () => openSection("otp")),
-  ].filter((e, i, all) => rows.length || i !== all.length - 1));
+    ...(rows.length ? [item("gear", "Управление кодами", "", () => openSection("otp"))] : []),
+    item("lock", "Пароли", "", () => openSection("pass")),
+  ]);
 }
 
 // ---- чтение QR
@@ -203,7 +205,7 @@ function codeSettings(g: Shared): HTMLElement[] {
       manual,
     ),
     el("h2", "", "Защита"),
-    card(line("Спрашивать PIN или отпечаток", "Перед показом кодов, раз в 5 минут. Проверяет сама Windows", toggle("Спрашивать PIN или отпечаток", g.otp_lock, (on) => send("otp_lock", { on })))),
+    card(line("Спрашивать PIN или отпечаток", "Перед показом кодов и вставкой паролей, раз в 5 минут. Проверяет сама Windows", toggle("Спрашивать PIN или отпечаток", g.otp_lock, (on) => send("otp_lock", { on })))),
     el("h2", "", "Резервная копия"),
     card(
       line("Пароль копии", "Без него файл не открыть, восстановить пароль нельзя", pass),

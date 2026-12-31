@@ -44,6 +44,7 @@ use crate::{
     find, home, update,
     fatal, input, warn,
     otp::{self, Otp},
+    pass::{Offer, Passes, Typed},
     profile::{self, Extension},
     rim::{self, Rim},
     settings::Settings,
@@ -275,8 +276,13 @@ struct Tab {
     /// Вкладка, которая открыла эту, и пора ли вернуться к ней после закрытия
     opener: Option<u64>,
     back: bool,
+    /// Скрипт паролей ещё не подключён
+    bare: bool,
     /// Сколько сообщений показала эта страница и велено ли их больше не показывать
     talks: u32,
+    /// Введённое в форму входа: сохраним, если вход удастся. Имя сайт мог спросить на отдельном шаге
+    typed: Option<Typed>,
+    named: (String, String),
     hush: bool,
     seen: Instant,
 }
@@ -308,6 +314,9 @@ struct App {
     /// Открывается страница самого браузера: прежняя стоит на месте, пока интерфейс не нарисует новую, но не дольше этого срока
     veil: Option<Instant>,
     otp: Otp,
+    passes: Passes,
+    /// Спросить, сохранить ли пароль
+    offers: Vec<Offer>,
     /// Сайт, чью страницу сняли, чтобы найти QR
     otp_from: String,
     /// Вкладка, содержимое которой доигрывает уход, и время, когда её закрыть
@@ -521,6 +530,8 @@ pub fn run(dir: PathBuf) -> ! {
         fade: None,
         veil: None,
         otp: Otp::load(&store),
+        passes: Passes::load(&store),
+        offers: vec![],
         otp_from: String::new(),
         closing: None,
         bubble: None,
@@ -769,6 +780,9 @@ impl App {
                 }
                 // Прежняя страница ответа о доступе уже не ждёт
                 self.asks.retain(|a| a.tab != id || a.stops());
+                // Человек пошёл дальше и на вопрос о пароле не ответил
+                self.offers.retain(|o| o.tab != id || o.typed.at.elapsed() < Duration::from_secs(40));
+                self.post(json!({"t": "logins", "on": false, "list": []}));
             }
             Ev::Finished(id, nav, ok) => {
                 self.refresh(id);
@@ -782,6 +796,11 @@ impl App {
                 // Сразу после запуска движок рисует первый кадр заметно позже, чем загрузит страницу
                 let wait = if t.script.is_some() { 1200 } else { 400 };
                 self.show_within(id, wait);
+                if let Some(t) = self.tab(id).filter(|t| t.typed.is_some())
+                    && let Some(v) = &t.view
+                {
+                    let _ = webview::login_left(&v.web, id, &self.bus);
+                }
                 // Страница могла вернуться из памяти движка с прежними настройками
                 self.tell_dark(id, true);
                 let Some(t) = self.tab(id) else { return };
@@ -811,7 +830,7 @@ impl App {
                 let id = self.add_tab(url, Some(popup), Some(opener).filter(|o| *o > 0));
                 self.follow(id, Some(opener));
                 if let Some(t) = self.tab_mut(id) {
-                    t.opener = Some(opener);
+                    (t.opener, t.bare) = (Some(opener), true);
                 }
                 if background { self.ensure_view(id) } else { self.activate(id) }
             }
@@ -828,6 +847,18 @@ impl App {
                 self.close(id);
             }
             Ev::Ask(a) => self.asked_by(a),
+            Ev::Login(id, from, said) => self.login_says(id, &from, &serde_json::from_str(&said).unwrap_or_default()),
+            Ev::LoginLeft(id, true) => {
+                if let Some(t) = self.tab_mut(id) {
+                    t.typed = t.typed.take().filter(|t| t.fresh);
+                }
+            }
+            Ev::LoginLeft(id, false) => self.offer_login(id),
+            Ev::Logged(what) => match what.as_str() {
+                "all" => {}
+                "name" => self.notice("Имя вписано. Пароль впишу на следующем шаге, щёлкни по его полю"),
+                _ => self.notice("Поля для входа не нашлись"),
+            },
             Ev::Rights(list) => {
                 self.rights = list;
                 self.push = true;
@@ -881,6 +912,14 @@ impl App {
                 }
             }
             Ev::Content(id) => {
+                // В окне, которое открыл сайт, подключённых скриптов на первой странице нет, а входят как раз там
+                let bus = self.bus.clone();
+                if let Some(t) = self.tab_mut(id).filter(|t| t.bare && t.url.starts_with("http")) {
+                    t.bare = false;
+                    if let Some(v) = &t.view {
+                        webview::listen(&v.web, id, &bus);
+                    }
+                }
                 if let Some(t) = self.tab_mut(id) {
                     t.waiting = false;
                     self.push = true;
@@ -988,7 +1027,8 @@ impl App {
         // Коды под замком: сначала PIN или отпечаток, потом та же просьба ещё раз
         let shut = match kind {
             "otp" | "otp_copy" | "otp_fill" | "otp_edit" | "otp_remove" | "otp_save" => !self.otp.open() && !self.otp.is_empty(),
-            "otp_lock" => !self.otp.verified(),
+            "otp_lock" | "pass_show" | "pass_copy" | "pass_save" => !self.otp.verified(),
+            "pass_fill" => !self.otp.open(),
             _ => false,
         };
         if shut {
@@ -1370,6 +1410,72 @@ impl App {
             "max" => self.window.set_maximized(!self.window.is_maximized()),
             "quit" => self.begin_quit(m["sure"] == true),
             "down" => self.down_action(id, arg),
+            "ask" if self.offers.iter().any(|o| o.n == id) => {
+                let i = self.offers.iter().position(|o| o.n == id).unwrap_or(0);
+                let o = self.offers.remove(i);
+                if m["never"] == true {
+                    self.passes.set_never(&self.store, &o.typed.site, true);
+                } else if m["yes"] == true {
+                    let done = self.passes.keep(&self.store, &o.typed.site, m["value"].as_str().unwrap_or(&o.typed.user), &o.typed.password);
+                    self.notice(&done.map_or_else(|e| e, |_| "Пароль сохранён".into()));
+                }
+                self.push = true;
+                self.focus();
+            }
+            "pass_fill" => {
+                let page = self.active.and_then(|id| self.tab(id)).filter(|t| !t.inner() && otp::safe(&t.url)).and_then(|t| Some((t.view.as_ref()?, input::host(&t.url).to_lowercase())));
+                if let (Some((v, host)), Some(p)) = (page, self.passes.get(id))
+                    && p.site == host
+                {
+                    let _ = webview::login(&v.web, &p.user, &p.password, &host, &self.bus);
+                    self.focus();
+                }
+            }
+            "pass_show" => {
+                if let Some(p) = self.passes.get(id) {
+                    self.post(json!({"t": "pass", "id": id, "password": p.password}));
+                }
+            }
+            "pass_copy" => {
+                let Some(p) = self.passes.get(id) else { return };
+                let done = if in_background() { self.post(json!({"t": "copied", "text": p.password})); true } else { otp::copy(hwnd(&self.window), &p.password) };
+                self.notice(if done { "Пароль скопирован" } else { "Буфер обмена занят другой программой, попробуй ещё раз" });
+            }
+            "pass_remove" => {
+                if let Err(e) = self.passes.remove(&self.store, id) {
+                    self.notice(&e);
+                }
+                self.push = true;
+            }
+            "pass_free" => {
+                self.passes.set_never(&self.store, arg, false);
+                self.push = true;
+            }
+            "pass_add" => {
+                let field = |k: &str| m[k].as_str().unwrap_or("");
+                match self.passes.keep(&self.store, input::host(arg.trim()), field("user"), field("password")) {
+                    Ok(true) => self.notice("Пароль сохранён"),
+                    Ok(false) => self.notice("Такой пароль уже есть"),
+                    Err(e) => self.notice(&e),
+                }
+                self.push = true;
+            }
+            "pass_csv" | "pass_load" => {
+                let done = if kind == "pass_csv" { self.passes.import_csv(&self.store, arg) } else { self.passes.import(&self.store, arg, m["password"].as_str().unwrap_or("")) };
+                match done {
+                    Ok(0) => self.notice("Все пароли из файла уже есть"),
+                    Ok(n) if kind == "pass_csv" => self.notice(&format!("Перенесено паролей: {n}. Теперь удали тот файл")),
+                    Ok(n) => self.notice(&format!("Возвращено паролей: {n}")),
+                    Err(e) => self.notice(&e),
+                }
+                self.push = true;
+            }
+            "pass_save" => {
+                let path = if in_background() { Some(arg.to_owned()) } else { profile::pick_save(hwnd(&self.window), "Куда сохранить копию паролей", "Пароли.lumi", "lumi") };
+                let Some(path) = path else { return };
+                let done = self.passes.export(m["password"].as_str().unwrap_or("")).and_then(|file| std::fs::write(&path, file).map_err(|e| format!("Копия не сохранилась: {e}")));
+                self.notice(&done.map_or_else(|e| e, |()| "Копия сохранена. Держи её не только на этом компьютере".into()));
+            }
             "ask" => {
                 if let Some(i) = self.asks.iter().position(|a| a.n == id) {
                     let a = self.asks.remove(i);
@@ -1412,7 +1518,7 @@ impl App {
         if open {
             self.focus_shell();
         }
-        self.post(json!({"t": "otp", "open": open, "list": self.otp.codes(url)}));
+        self.post(json!({"t": "otp", "open": open, "list": self.otp.codes(url), "logins": self.passes.here(url)}));
     }
 
     fn copy_code(&self, id: u64, said: &str) {
@@ -1610,7 +1716,10 @@ impl App {
             finder: None,
             opener: None,
             back: false,
+            bare: false,
             talks: 0,
+            typed: None,
+            named: Default::default(),
             hush: false,
             seen: Instant::now(),
         };
@@ -2359,6 +2468,7 @@ impl App {
         }
         // Без ответа страница не даст себя закрыть
         self.asks.retain(|a| a.tab != id);
+        self.offers.retain(|o| o.tab != id);
         let t = self.tabs.remove(i);
         let t_back = t.opener.filter(|_| t.back);
         self.ads.forget(t.id);
@@ -2660,6 +2770,49 @@ impl App {
             self.set_fullscreen(false);
             self.focus_shell();
         }
+    }
+
+    // ---- пароли
+
+    /// Страница сообщила о входе. Сайт берём не с её слов, а из адреса, который назвал движок
+    fn login_says(&mut self, id: u64, from: &str, m: &Value) {
+        let site = input::host(from).to_lowercase();
+        if !otp::safe(from) || self.tab(id).is_none() {
+            return;
+        }
+        if let Some(on) = m["ask"].as_bool() {
+            if self.active == Some(id) {
+                self.post(json!({"t": "logins", "on": on, "list": if on { self.passes.here(from) } else { vec![] }}));
+            }
+            return;
+        }
+        let keep = self.settings.on("passwords");
+        let Some(t) = self.tab_mut(id).filter(|t| keep && !t.private) else { return };
+        if m["gone"] == true {
+            self.offer_login(id);
+            return;
+        }
+        let text = |k: &str| m[k].as_str().unwrap_or("").trim_end_matches(['\r', '\n']).to_owned();
+        let (mut user, password) = (text("user"), text("password"));
+        if password.is_empty() {
+            t.named = (site, user);
+            return;
+        }
+        if user.is_empty() && t.named.0 == site {
+            user = t.named.1.clone();
+        }
+        t.typed = Some(Typed { site, user, password, fresh: m["fresh"] == true, at: Instant::now() });
+    }
+
+    /// Вход удался: предлагаем сохранить, если этого пароля ещё нет
+    fn offer_login(&mut self, id: u64) {
+        let Some(mut typed) = self.tab_mut(id).and_then(|t| t.typed.take()).filter(|t| !t.stale()) else { return };
+        let Some(known) = self.passes.wanted(&mut typed) else { return };
+        typed.at = Instant::now();
+        self.asked += 1;
+        self.offers.retain(|o| o.tab != id);
+        self.offers.push(Offer { n: self.asked, tab: id, typed, known });
+        self.push = true;
     }
 
     fn read_rights(&self) {
@@ -3177,11 +3330,14 @@ impl App {
             let mut v = a.json();
             v["many"] = (a.chatter() && self.tab(a.tab).is_some_and(|t| t.talks > 2)).into();
             v
+        }).or_else(|| {
+            let o = self.offers.iter().find(|o| Some(o.tab) == self.active)?;
+            Some(json!({"n": o.n, "kind": "save", "from": o.typed.site, "text": o.typed.user, "known": o.known}))
         });
         let zoom = self.active.and_then(|id| self.tab(id)).and_then(|t| t.view.as_ref()).map_or(100, |v| (factor(v) * 100.0).round() as i32);
         let fresh = json!({"on": update::source().is_some(), "ready": self.fresh.as_ref().map(|r| &r.version), "busy": self.looking.is_some(), "say": self.looked});
         self.post(json!({
-            "ask": ask, "zoom": zoom, "rights": self.rights, "home": self.home, "fresh": fresh, "ads": ads, "t": "state", "solid": self.solid, "dark": self.dark_on(), "lit": lit, "bright": self.lit, "otp": self.otp.names(), "otp_lock": self.otp.lock, "otp_saved": self.otp.saved, "shop": shop, "tabs": self.tabs_json(), "active": self.active, "back": back, "forward": forward,
+            "ask": ask, "zoom": zoom, "rights": self.rights, "home": self.home, "fresh": fresh, "ads": ads, "t": "state", "solid": self.solid, "dark": self.dark_on(), "lit": lit, "bright": self.lit, "otp": self.otp.names(), "passes": self.passes.names(), "pass_never": self.passes.never, "otp_lock": self.otp.lock, "otp_saved": self.otp.saved, "shop": shop, "tabs": self.tabs_json(), "active": self.active, "back": back, "forward": forward,
             "maximized": self.window.is_maximized(), "top": top, "tiles": if start { self.tiles() } else { vec![] }, "closed": closed, "bar": self.bar(), "reopen": !self.closed.is_empty(), "starred": starred,
             "settings": self.settings.json(), "extensions": self.extensions_json, "downloads": downloads, "version": env!("CARGO_PKG_VERSION"),
         }));

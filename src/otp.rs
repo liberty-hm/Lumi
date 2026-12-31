@@ -199,7 +199,7 @@ impl Otp {
         self.asking = Some((then, rx));
         std::thread::spawn(move || {
             // В проверках окно Windows не показываем: ответ задаёт сам тест
-            let answer = if test { std::env::var("VIOLET_HELLO").map(drop).map_err(|_| "Коды не открыты") } else { verify(window) };
+            let answer = if test { std::env::var("VIOLET_HELLO").map(drop).map_err(|_| "Не подтверждено") } else { verify(window) };
             let _ = tx.send(answer);
             let _ = wake.send_event(());
         });
@@ -223,13 +223,7 @@ impl Otp {
     // ---- резервная копия
 
     pub fn export(&self, password: &str) -> Result<String, String> {
-        let bad = || "Windows не смогла зашифровать копию".to_owned();
-        let (mut salt, mut nonce) = ([0u8; 16], [0u8; 12]);
-        for b in [&mut salt[..], &mut nonce[..]] {
-            unsafe { BCryptGenRandom(None, b, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok().map_err(|_| bad())?;
-        }
-        let data = seal(password, &salt, ROUNDS, &nonce, self.json().to_string().as_bytes(), true).ok_or_else(bad)?;
-        Ok(json!({"violet": "otp", "v": 1, "rounds": ROUNDS, "salt": base64(&salt), "nonce": base64(&nonce), "data": base64(&data)}).to_string())
+        pack("otp", &self.json(), password)
     }
 
     pub fn exported(&mut self, store: &Store) {
@@ -237,14 +231,9 @@ impl Otp {
     }
 
     pub fn import(&mut self, store: &Store, file: &str, password: &str) -> Result<usize, String> {
-        let alien = "Это не копия кодов Lumi";
-        let v: Value = serde_json::from_str(file).map_err(|_| alien)?;
-        let get = |k: &str| v[k].as_str().and_then(unbase64);
-        let rounds = v["rounds"].as_u64().filter(|r| (1..=10_000_000).contains(r));
-        let (true, Some(rounds), Some(salt), Some(nonce), Some(data)) = (v["violet"] == "otp", rounds, get("salt"), get("nonce").filter(|n| n.len() == 12), get("data")) else { return Err(alien.into()) };
-        let plain = seal(password, &salt, rounds, &nonce, &data, false).ok_or("Пароль не подошёл или файл повреждён")?;
+        let v = unpack("otp", file, password, "Это не копия кодов Lumi")?;
         let before = self.keys.clone();
-        let n = self.merge(&serde_json::from_slice(&plain).map_err(|_| alien)?);
+        let n = self.merge(&v);
         if n > 0 {
             self.save(store).inspect_err(|_| self.keys = before)?;
         }
@@ -300,7 +289,7 @@ fn main_domain(host: &str) -> Option<&str> {
     (!SHARED.contains(&main)).then_some(main)
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
@@ -462,7 +451,7 @@ pub fn unbase64(s: &str) -> Option<Vec<u8>> {
 // ---- шифрование
 
 /// Защита Windows (DPAPI): прочитать может только эта учётная запись на этом компьютере
-fn guard(d: &[u8], lock: bool) -> Option<Vec<u8>> {
+pub fn guard(d: &[u8], lock: bool) -> Option<Vec<u8>> {
     let blob = |d: &[u8]| CRYPT_INTEGER_BLOB { cbData: d.len() as u32, pbData: d.as_ptr().cast_mut() };
     // Старое имя браузера здесь — часть шифра: с другим сохранённые ключи не откроются
     let (from, salt, mut to) = (blob(d), blob(b"Violet otp"), CRYPT_INTEGER_BLOB::default());
@@ -477,6 +466,26 @@ fn guard(d: &[u8], lock: bool) -> Option<Vec<u8>> {
         let _ = LocalFree(Some(HLOCAL(to.pbData.cast())));
         Some(out)
     }
+}
+
+/// Резервная копия под паролем; `kind` — что внутри
+pub fn pack(kind: &str, what: &Value, password: &str) -> Result<String, String> {
+    let bad = || "Windows не смогла зашифровать копию".to_owned();
+    let (mut salt, mut nonce) = ([0u8; 16], [0u8; 12]);
+    for b in [&mut salt[..], &mut nonce[..]] {
+        unsafe { BCryptGenRandom(None, b, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok().map_err(|_| bad())?;
+    }
+    let data = seal(password, &salt, ROUNDS, &nonce, what.to_string().as_bytes(), true).ok_or_else(bad)?;
+    Ok(json!({"violet": kind, "v": 1, "rounds": ROUNDS, "salt": base64(&salt), "nonce": base64(&nonce), "data": base64(&data)}).to_string())
+}
+
+pub fn unpack(kind: &str, file: &str, password: &str, alien: &str) -> Result<Value, String> {
+    let v: Value = serde_json::from_str(file).map_err(|_| alien)?;
+    let get = |k: &str| v[k].as_str().and_then(unbase64);
+    let rounds = v["rounds"].as_u64().filter(|r| (1..=10_000_000).contains(r));
+    let (true, Some(rounds), Some(salt), Some(nonce), Some(data)) = (v["violet"] == kind, rounds, get("salt"), get("nonce").filter(|n| n.len() == 12), get("data")) else { return Err(alien.into()) };
+    let plain = seal(password, &salt, rounds, &nonce, &data, false).ok_or("Пароль не подошёл или файл повреждён")?;
+    serde_json::from_slice(&plain).map_err(|_| alien.into())
 }
 
 /// AES-256-GCM, ключ — PBKDF2-SHA256 от пароля. Метка подлинности лежит в конце
@@ -505,16 +514,16 @@ fn seal(password: &str, salt: &[u8], rounds: u64, nonce: &[u8], d: &[u8], lock: 
 
 /// Окно Windows с PIN или отпечатком
 fn verify(window: isize) -> Result<(), &'static str> {
-    let none = "Чтобы защитить коды, сначала настрой PIN или Windows Hello в параметрах Windows";
+    let none = "Сначала настрой PIN или Windows Hello в параметрах Windows";
     if UserConsentVerifier::CheckAvailabilityAsync().and_then(|a| a.join()).map_err(|_| none)? != UserConsentVerifierAvailability::Available {
         return Err(none);
     }
     let ask = || -> windows::core::Result<UserConsentVerificationResult> {
         let f = factory::<UserConsentVerifier, IUserConsentVerifierInterop>()?;
-        let op: IAsyncOperation<UserConsentVerificationResult> = unsafe { f.RequestVerificationForWindowAsync(HWND(window as _), &HSTRING::from("Показать коды входа в Lumi"))? };
+        let op: IAsyncOperation<UserConsentVerificationResult> = unsafe { f.RequestVerificationForWindowAsync(HWND(window as _), &HSTRING::from("Показать коды и пароли в Lumi"))? };
         op.join()
     };
-    if ask() == Ok(UserConsentVerificationResult::Verified) { Ok(()) } else { Err("Коды не открыты") }
+    if ask() == Ok(UserConsentVerificationResult::Verified) { Ok(()) } else { Err("Не подтверждено") }
 }
 
 /// Кладёт код в буфер обмена, минуя журнал буфера и синхронизацию с другими устройствами
