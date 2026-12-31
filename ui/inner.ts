@@ -134,7 +134,6 @@ function openMenu() {
     item("clock", "История", "Ctrl H", () => send("page", { text: "history" })),
     item("down", "Загрузки", "Ctrl J", () => send("act", { text: "downloads" })),
     zoomRow(page),
-    item("code", "Код страницы", "F12", () => send("act", { text: "tools" }), !page),
     el("hr"),
     item("gear", "Настройки", "Ctrl ,", () => send("page", { text: "settings" })),
   );
