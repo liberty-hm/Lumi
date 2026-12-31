@@ -1,0 +1,48 @@
+<body>
+<div id="wall" class="off" aria-hidden="true"></div>
+<header id="strip">
+  <div class="island" id="guide">
+    <button id="back" data-svg="back" title="Назад (Alt+←)" aria-label="Назад"></button>
+    <button id="forward" data-svg="forward" title="Вперёд (Alt+→)" aria-label="Вперёд"></button>
+    <button id="reload" title="Обновить (Ctrl+R)" aria-label="Обновить"></button>
+    <label id="address"><input id="url" type="text" spellcheck="false" autocomplete="off" aria-label="Адрес или запрос"><span id="where" class="cut"></span><button id="scale" tabindex="-1" title="Вернуть масштаб 100% (Ctrl+0)" hidden></button><button id="star" data-svg="star" tabindex="-1" aria-label="Закладка"></button></label>
+    <div id="seek" role="search" hidden><input id="what" type="text" spellcheck="false" autocomplete="off" placeholder="Найти на странице" aria-label="Найти на странице"><span id="hits" aria-live="polite"></span><button id="prev" data-svg="up" title="Предыдущее (Shift+Enter)" aria-label="Предыдущее"></button><button id="next" data-svg="low" title="Следующее (Enter)" aria-label="Следующее"></button><button id="unseek" data-svg="stop" title="Закрыть (Esc)" aria-label="Закрыть поиск"></button></div>
+  </div>
+  <div class="island" id="dock">
+    <nav id="tabs" aria-label="Вкладки"></nav>
+    <button id="new" data-svg="plus" title="Новая вкладка (Ctrl+T)" aria-label="Новая вкладка"></button>
+  </div>
+  <div class="island" id="win">
+    <button id="get" hidden></button>
+    <button id="down" data-svg="down" aria-label="Загрузки" aria-haspopup="menu" hidden></button>
+    <button id="codes" data-svg="key" title="Коды входа" aria-label="Коды входа" aria-haspopup="menu"></button>
+    <button id="moon" data-svg="moon" aria-label="Тёмный режим сайтов"></button>
+    <button id="shield" data-svg="shield" aria-label="Блокировщик рекламы" aria-haspopup="menu"></button>
+    <button id="plugins" data-svg="puzzle" title="Расширения" aria-label="Расширения" aria-haspopup="menu"></button>
+    <button id="more" data-svg="dots" title="Меню" aria-label="Меню" aria-haspopup="menu"></button>
+    <button id="min" data-svg="min" aria-label="Свернуть"></button>
+    <button id="max" aria-label="Развернуть"></button>
+    <button id="quit" data-svg="stop" aria-label="Закрыть"></button>
+  </div>
+</header>
+<div id="bar" class="off" inert>
+  <div class="island">
+    <nav id="chips" aria-label="Закладки"></nav>
+    <button id="allmarks" data-svg="list" title="Все закладки (Ctrl+Shift+O)" aria-label="Все закладки"></button>
+  </div>
+</div>
+<section id="start" hidden>
+  <time id="clock"></time>
+  <p id="hello"></p>
+  <label id="ask" data-svg="search"><input id="find" type="text" spellcheck="false" autocomplete="off" placeholder="Найти или открыть сайт" aria-label="Найти или открыть сайт"></label>
+  <div id="sites"></div>
+  <div id="again" hidden><span>Продолжить</span><div id="closed"></div></div>
+</section>
+<main id="inner" hidden></main>
+<div id="drop" role="listbox" hidden></div>
+<form id="talk" hidden></form>
+<div id="menu" hidden></div>
+<div id="toast" class="off" role="status"></div>
+<i data-edge="n"></i><i data-edge="s"></i><i data-edge="e"></i><i data-edge="w"></i>
+<i data-edge="ne"></i><i data-edge="nw"></i><i data-edge="se"></i><i data-edge="sw"></i>
+</body>
