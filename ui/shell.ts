@@ -145,8 +145,8 @@ function render(s: State & Shared) {
   if (!page) {
     const wall = $("wall");
     wall.classList.toggle("now", pageKey === "site");
-    wall.classList.toggle("calm", !$("start").hidden);
-    wall.classList.toggle("quiet", !!tab?.inner && !tab.blank);
+    wall.classList.toggle("calm", !$("start").hidden || tab?.url === "violet:hello");
+    wall.classList.toggle("quiet", !!tab?.inner && !tab.blank && tab.url !== "violet:hello");
   }
   showBar(s.bar);
   drawShop(s.shop);

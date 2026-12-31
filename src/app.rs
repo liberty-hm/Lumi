@@ -70,6 +70,7 @@ const LEAVE: Duration = Duration::from_millis(190);
 /// То же для всплывающего окна расширения: содержимое гаснет, окно сворачивается (`leave` в bubble.js)
 const BUBBLE_LEAVE: Duration = Duration::from_millis(240);
 const INNER: &str = "violet:";
+const HELLO: &str = "Знакомство";
 const DROP_RADIUS: f64 = 16.0;
 
 struct View {
@@ -579,6 +580,10 @@ pub fn run(dir: PathBuf) -> ! {
     app.sweep_packs();
     // Восстановленные вкладки остаются лёгкими: движок получает только активная
     let (saved, active) = app.store.load_session();
+    // Знакомимся один раз и только с новым человеком
+    let met = app.store.get("met");
+    let meet = !reborn && (!in_background() || (cfg!(debug_assertions) && std::env::var_os("VIOLET_MEET").is_some()))
+        && match met.as_deref() { None => saved.is_empty() && app.store.get("settings").is_none(), Some(m) => m == "wait" };
     // Закреплённые вкладки возвращаются, даже если остальные восстанавливать не просили
     for s in saved.into_iter().filter(|s| restore || s.pinned) {
         let id = app.add_tab(s.url, None, None);
@@ -587,7 +592,18 @@ pub fn run(dir: PathBuf) -> ! {
     }
     app.active = app.tabs.get(active).or(app.tabs.last()).filter(|_| restore).map(|t| t.id);
     if let Some(arg) = std::env::args().nth(1).filter(|_| !reborn) {
+        // Первый запуск ради ссылки: сначала она, знакомство в следующий раз
+        if meet {
+            let _ = app.store.set("met", "wait");
+        }
         app.active = Some(app.add_tab(input::outside(&arg, app.settings.str("engine")), None, None));
+    } else if meet {
+        let id = app.add_tab(format!("{INNER}hello"), None, None);
+        app.tab_mut(id).unwrap().title = HELLO.into();
+        app.active = Some(id);
+        let _ = app.store.set("met", "yes");
+    } else if met.is_none() {
+        let _ = app.store.set("met", "yes");
     }
 
     let mut finished = false;
@@ -1644,6 +1660,7 @@ impl App {
             "settings" => "Настройки",
             "history" => "История",
             "bookmarks" => "Закладки",
+            "hello" => HELLO,
             _ => return,
         };
         let url = format!("{INNER}{page}");

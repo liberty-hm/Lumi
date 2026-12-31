@@ -67,7 +67,7 @@ const panel = () => ["start", "inner"].map((id) => $(id)).find((e) => !e.hidden)
 
 const parts = (p: HTMLElement): Element[] => p.id === "start"
   ? [...p.children].flatMap((e) => (e.id === "sites" ? [...e.children] : [e]))
-  : [...p.querySelectorAll("nav button, h1, h2, .head .btn, #hq, .theme, .card")];
+  : [...p.querySelectorAll("nav button, h1, h2, .head .btn, #hq, .step, .theme, .card")];
 
 /** Закрываемая вкладка: её содержимое уходит на месте, ядро закроет её следом */
 let left: Animation[] = [];

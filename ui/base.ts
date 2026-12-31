@@ -28,7 +28,7 @@ function siteIcon(url: string, icon = ""): HTMLElement {
     box.append(img);
   } else if (!url || url.startsWith("violet:")) {
     box.style.background = "none";
-    box.append(svg(({ "violet:settings": "gear", "violet:bookmarks": "star", "": "search" } as Record<string, string>)[url] ?? "clock"));
+    box.append(svg(({ "violet:settings": "gear", "violet:bookmarks": "star", "violet:hello": "info", "": "search" } as Record<string, string>)[url] ?? "clock"));
   } else {
     box.textContent = site(url)[0] ?? "•";
   }

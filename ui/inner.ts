@@ -58,7 +58,7 @@ function tellLook(s: Settings) {
 /** Отмечает выбранные тему и цвет везде, где они показаны */
 function markLook(s: Settings) {
   const mark = (sel: string, on: (e: HTMLElement) => boolean) => document.querySelectorAll<HTMLElement>(sel).forEach((e) => { e.classList.toggle("on", on(e)); e.setAttribute("aria-pressed", String(on(e))); });
-  mark("#inner .theme", (e) => e.dataset.id === s.theme);
+  mark("#inner .theme", (e) => (e.dataset.wall ? e.dataset.wall === s.wallpaper : e.dataset.id === s.theme));
   mark("#menu .dot", (e) => e.dataset.theme === s.theme);
   mark("#inner .swatches button", (e) => (e as HTMLButtonElement).value === s.accent);
   const own = document.querySelector<HTMLElement>("#inner .own"), hue = document.querySelector<HTMLInputElement>("#inner .hue input");
@@ -340,7 +340,7 @@ function fold(l: HTMLElement, open: boolean) {
 function setHere(key: keyof Settings, value: unknown) {
   set(key, value);
   (shared!.settings as any)[key] = value;
-  shown = settingsKey();
+  if (shown.startsWith("[")) shown = settingsKey();
 }
 
 /** Выбор из нескольких: подсветка переезжает к выбранному */
@@ -517,6 +517,7 @@ const sections: [string, string, string, (s: Shared) => HTMLElement[]][] = [
   ["about", "info", "О браузере", (g) => [card(
     line(`Lumi ${g.version}`, "Rust и WebView2 — движок Chromium, который обновляется вместе с Windows", ...freshSide(g)),
     ...(g.fresh.on ? [line("Искать новые версии", "Lumi сам скачает обновление и предложит поставить", toggle("Искать новые версии", g.settings.update, (v) => setHere("update", v)))] : []),
+    line("Знакомство", "Тема, фон и главное за минуту", button("Показать", () => send("page", { text: "hello" }))),
     line("Данные", "История, вкладки и настройки хранятся только на этом компьютере"),
   )]],
 ];
@@ -648,6 +649,7 @@ function drawInner(url: string) {
   if (page === "settings") drawSettings();
   else if (page === "history") drawHistory();
   else if (page === "bookmarks") { if (shown !== "bookmarks") drawMarks(); }
+  else if (page === "hello") drawHello();
   else shown = "";
   if (page !== "bookmarks") editing = "";
 }

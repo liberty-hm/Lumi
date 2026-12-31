@@ -194,3 +194,26 @@ output { min-width: 38px; text-align: right; color: var(--dim); font-size: 12.5p
 .percent:hover { background: var(--lift2); }
 .good { color: var(--accent); }
 .said { color: var(--dim); max-width: 190px; text-align: right; }
+
+/* Знакомство (meet.ts) */
+.hello { padding-top: max(0px, calc((100vh - 620px) / 2)); }
+.hello h1 { font-size: 30px !important; margin-bottom: 6px !important; text-align: center; }
+.hello p { color: var(--dim); font-size: 13.5px; text-align: center; margin-bottom: 22px; }
+/* Шаги разной высоты, а кнопки не прыгают */
+.hello .body { min-height: 380px; }
+.hello .foot { position: relative; display: flex; align-items: center; gap: 8px; margin-top: 20px; }
+.hello .foot .btn { transition: transform var(--spring), background .15s, opacity .25s; }
+.hello .foot .off { opacity: 0; }
+.btn.bare { background: none; border-color: transparent; color: var(--dim); }
+.btn.bare:hover { color: var(--ink); }
+.steps { position: absolute; left: 50%; translate: -50%; display: flex; gap: 6px; }
+#hskip { margin-left: auto; }
+.steps i { width: 7px; height: 7px; border-radius: 4px; background: var(--lift2); transition: width var(--spring), background .25s; }
+.steps i.on { width: 22px; background: var(--accent); }
+.themes.two { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 10px; }
+.mini.wide { height: 120px; display: flex; flex-wrap: wrap; align-content: space-evenly; justify-content: space-evenly; overflow: hidden; }
+.mini.wide svg { width: 40px; height: 40px; margin: 0 14px; stroke-width: 1.4; opacity: .7; }
+.mini.wide .g { fill: rgb(255 255 255 / .08); }
+.mini.wide .a { stroke: var(--amber); }
+.mini.wide .d { fill: var(--amber); stroke: none; }
+.mini.wide .f { fill: currentColor; stroke: none; }
