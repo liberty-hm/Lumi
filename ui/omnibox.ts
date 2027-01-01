@@ -3,8 +3,8 @@ interface Row { icon: Element; name: string; hint?: string; key?: string; run: (
 
 const actions: [string, string, string, string, boolean][] = [
   // действие, значок, название, клавиши, нужна ли открытая страница
-  ["reopen", "undo", "Вернуть закрытую вкладку", "Ctrl Shift N", false],
-  ["private", "mask", "Вкладка инкогнито", "Ctrl Shift T", false],
+  ["reopen", "undo", "Вернуть закрытую вкладку", "Ctrl Shift T", false],
+  ["private", "mask", "Вкладка инкогнито", "Ctrl Shift N", false],
   ["downloads", "down", "Загрузки", "Ctrl J", false],
   ["find", "search", "Найти на странице", "Ctrl F", true],
   ["grab", "grab", "Скопировать текст рамкой", "", true],

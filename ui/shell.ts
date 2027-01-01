@@ -70,7 +70,7 @@ function tabMenu(row: HTMLElement, id: number) {
     item("stop", "Закрыть", "", () => send("close", { id })),
     item("stop", "Закрыть другие вкладки", "", act("others"), !loose(omni.tabs)),
     item("stop", "Закрыть вкладки справа", "", act("after"), !loose(omni.tabs.slice(at + 1))),
-    item("undo", "Вернуть закрытую вкладку", "", () => send("act", { text: "reopen" }), !reopen),
+    item("undo", "Вернуть закрытую вкладку", "Ctrl Shift T", () => send("act", { text: "reopen" }), !reopen),
   ]);
 }
 

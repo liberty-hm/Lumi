@@ -21,8 +21,8 @@ use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
-            Dwm::{DWMWINDOWATTRIBUTE, DwmSetWindowAttribute},
-            Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, RGN_DIFF, ScreenToClient, SetWindowRgn},
+            Dwm::{DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DWMWINDOWATTRIBUTE, DwmEnableBlurBehindWindow, DwmSetWindowAttribute},
+            Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DCX_CACHE, DeleteObject, FillRect, GetDCEx, RGN_DIFF, ReleaseDC, ScreenToClient, SetWindowRgn},
         },
         System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW},
         UI::{
@@ -453,6 +453,8 @@ struct App {
     /// Закрытые вкладки, последняя в конце
     closed: Vec<SavedTab>,
     fullscreen: bool,
+    /// Окно сейчас сплошное: на весь экран открыт сайт
+    opaque: bool,
     /// `None` — вкладки не засыпают
     sleep_after: Option<Duration>,
     checked: Instant,
@@ -485,6 +487,38 @@ fn glass(w: &Window) -> bool {
     let r = unsafe { DwmSetWindowAttribute(hwnd(w), DWMWINDOWATTRIBUTE(38), (&raw const acrylic).cast(), 4) };
     r.is_ok() && !(cfg!(debug_assertions) && std::env::var_os("VIOLET_SOLID").is_some())
 }
+
+/// Под сайтом на весь экран окно сплошное: поля вокруг видео движок не закрашивает, и сквозь стекло был бы виден рабочий стол
+fn opaque(w: &Window, on: bool) {
+    let set = |attr: i32, v: i32| unsafe {
+        let _ = DwmSetWindowAttribute(hwnd(w), DWMWINDOWATTRIBUTE(attr), (&raw const v).cast(), 4);
+    };
+    set(33, if on { 1 } else { 2 }); // углы
+    set(34, if on { -2 } else { -1 }); // обводка окна
+    set(38, if on { 1 } else { 3 }); // акрил
+    unsafe {
+        let region = CreateRectRgn(0, 0, -1, -1);
+        let _ = DwmEnableBlurBehindWindow(hwnd(w), &DWM_BLURBEHIND { dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION, fEnable: (!on).into(), hRgnBlur: region, fTransitionOnMaximized: false.into() });
+        let _ = DeleteObject(region.into());
+    }
+}
+
+/// Закрашивает подложку страницы, в том числе под самим движком
+fn underlay(h: HWND, color: u32) {
+    unsafe {
+        let dc = GetDCEx(Some(h), None, DCX_CACHE);
+        let mut r = RECT::default();
+        if !dc.is_invalid() && GetClientRect(h, &mut r).is_ok() {
+            let brush = CreateSolidBrush(COLORREF(color));
+            FillRect(dc, &r, brush);
+            let _ = DeleteObject(brush.into());
+        }
+        ReleaseDC(Some(h), dc);
+    }
+}
+
+/// Цвет под страницей, пока она не нарисована
+const UNDER: u32 = 0x0024_161A;
 
 /// Метка наших посылок: «LUMI»
 const LINK: usize = 0x4C55_4D49;
@@ -565,7 +599,7 @@ pub fn run(dir: PathBuf) -> ! {
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(host_proc),
             hInstance: GetModuleHandleW(None).unwrap_or_default().into(),
-            hbrBackground: CreateSolidBrush(COLORREF(0x00_24_16_1A)),
+            hbrBackground: CreateSolidBrush(COLORREF(UNDER)),
             lpszClassName: HOST_CLASS,
             ..Default::default()
         });
@@ -664,6 +698,7 @@ pub fn run(dir: PathBuf) -> ! {
         next_id: 1,
         closed,
         fullscreen: false,
+        opaque: false,
         sleep_after: None,
         checked: Instant::now(),
         push: false,
@@ -3140,8 +3175,16 @@ impl App {
         if w == 0 || h == 0 {
             return;
         }
+        let wide = self.fullscreen && self.active.and_then(|id| self.tab(id)).is_some_and(|t| t.host.is_some());
+        let turned = wide != self.opaque;
+        if turned {
+            self.opaque = wide;
+            opaque(&self.window, wide);
+        }
         if let Some(v) = &self.shell_ctl {
-            let _ = unsafe { v.ctl.SetBounds(RECT { left: 0, top: 0, right: w, bottom: h }) };
+            // Интерфейс лежит под страницей и тоже был бы виден в полях вокруг видео
+            let x = if wide { -4 * w } else { 0 };
+            let _ = unsafe { v.ctl.SetBounds(RECT { left: x, top: 0, right: x + w, bottom: h }) };
         }
         // Страница занимает всё до самых краёв окна: размер меняют за невидимую рамку Windows снаружи
         let y = self.page_top();
@@ -3155,6 +3198,9 @@ impl App {
                 // Страница за краем окна дорисовывает первый кадр
                 let waits = self.reveal.is_some() && (Some(t.id) == self.active || self.joint);
                 let _ = SetWindowPos(host, Some(HWND_TOP), if waits { -4 * w } else { x }, y, pw, ph, SWP_NOACTIVATE);
+                if wide || turned {
+                    underlay(host, if wide { 0 } else { UNDER });
+                }
             }
             self.cut();
             for &(t, _, _, pw) in &shown {
@@ -3187,7 +3233,12 @@ impl App {
         if self.fullscreen != on {
             self.close_bubble();
             self.fullscreen = on;
-            self.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+            if in_background() {
+                // В проверках окно стоит за краем экрана, настоящий полный экран вернул бы его на монитор
+                self.window.set_inner_size(if on { PhysicalSize::new(1920, 1080) } else { PhysicalSize::new(1280, 820) });
+            } else {
+                self.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+            }
             self.layout();
             self.push = true;
         }

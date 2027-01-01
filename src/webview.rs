@@ -514,8 +514,8 @@ fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Shortcut> {
         (0xBD | 0x6D, true, _, false) => Zoom(-1),
         (0x30 | 0x60, true, false, false) => Zoom(0),
         (0x57, true, false, false) => CloseTab,      // W
-        (0x54, true, true, false) => Private, // Shift+T
-        (0x4E, true, true, false) => ReopenTab, // Shift+N
+        (0x4E, true, true, false) => Private, // Shift+N
+        (0x54, true, true, false) => ReopenTab, // Shift+T
         (0x09, true, _, false) => Cycle(if shift { -1 } else { 1 }),
         (0x22, true, false, false) => Cycle(1),
         (0x21, true, false, false) => Cycle(-1),
@@ -721,8 +721,8 @@ mod tests {
     #[test]
     fn altgr_is_not_ctrl() {
         assert_eq!(shortcut(0x4B, true, false, true), None);
-        assert_eq!(shortcut(0x54, true, true, false), Some(Shortcut::Private));
-        assert_eq!(shortcut(0x4E, true, true, false), Some(Shortcut::ReopenTab));
+        assert_eq!(shortcut(0x4E, true, true, false), Some(Shortcut::Private));
+        assert_eq!(shortcut(0x54, true, true, false), Some(Shortcut::ReopenTab));
         assert_eq!(shortcut(0x7B, false, false, false), Some(Shortcut::Tools(What::Open)));
         assert_eq!(shortcut(0x43, true, true, false), Some(Shortcut::Tools(What::Pick)));
     }

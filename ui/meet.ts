@@ -21,7 +21,7 @@ const steps: [title: string, about: string, draw: (g: Shared) => HTMLElement[]][
     line("Открывать прошлые вкладки", "При запуске вернуть всё, что было открыто", toggle("Открывать прошлые вкладки", s.restore, (v) => setHere("restore", v))),
   )]],
   ["Последнее", "Сделать это можно и позже, в основных настройках.", (g) => {
-    const home = card(homeLine(g)), keys = card(...([["Найти или открыть сайт", "Ctrl T"], ["Найти на странице", "Ctrl F"], ["Вкладка инкогнито", "Ctrl Shift T"]]).map(([name, key]) => line(name, "", el("kbd", "", key))));
+    const home = card(homeLine(g)), keys = card(...([["Найти или открыть сайт", "Ctrl T"], ["Найти на странице", "Ctrl F"], ["Вкладка инкогнито", "Ctrl Shift N"]]).map(([name, key]) => line(name, "", el("kbd", "", key))));
     home.id = "homecard";
     return [home, el("h2", "", "Пригодится"), keys];
   }],

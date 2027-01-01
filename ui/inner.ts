@@ -162,7 +162,7 @@ function openMenu() {
     ...(s.fresh.ready ? [item("down", `Обновить до ${s.fresh.ready}`, "", () => send("update", { text: "go" })), el("hr")] : []),
     dots, el("hr"),
     item("plus", "Новая вкладка", "Ctrl T", () => send("new")),
-    item("mask", "Вкладка инкогнито", "Ctrl Shift T", () => send("act", { text: "private" })),
+    item("mask", "Вкладка инкогнито", "Ctrl Shift N", () => send("act", { text: "private" })),
     item("star", starred ? "Убрать из закладок" : "Добавить в закладки", "Ctrl D", () => send("act", { text: "bookmark" }), !page),
     ...(s.dark && page ? [item("moon", s.lit ? "Снова затемнять сайт" : "Не затемнять сайт", "", darkSite)] : []),
     item("list", "Все закладки", "", () => send("page", { text: "bookmarks" })),
@@ -530,7 +530,7 @@ const sections: [string, string, string, (s: Shared) => HTMLElement[]][] = [
     line("Данные сайтов", "Cookie и хранилища. Вы выйдете из всех аккаунтов", risky("Удалить", () => send("clear", { text: "sites" }))),
   )]],
   ["keys", "keys", "Клавиши", () => [card(...([
-    ["Новая вкладка", "Ctrl T"], ["Адресная строка", "Ctrl L"], ["Закрыть вкладку", "Ctrl W"], ["Вернуть закрытую", "Ctrl Shift N"], ["Вкладка инкогнито", "Ctrl Shift T"],
+    ["Новая вкладка", "Ctrl T"], ["Адресная строка", "Ctrl L"], ["Закрыть вкладку", "Ctrl W"], ["Вернуть закрытую", "Ctrl Shift T"], ["Вкладка инкогнито", "Ctrl Shift N"],
     ["Следующая вкладка", "Ctrl Tab"], ["Вкладка по номеру", "Ctrl 1…9"], ["Открыть набранное в новой вкладке", "Alt Enter"], ["Добавить закладку", "Ctrl D"], ["Все закладки", "Ctrl Shift O"], ["Панель закладок", "Ctrl Shift B"],
     ["История", "Ctrl H"], ["Поиск на странице", "Ctrl F"], ["Масштаб", "Ctrl + −"], ["Назад и вперёд", "Alt ← →"], ["Обновить", "Ctrl R"], ["Во весь экран", "F11"], ["Настройки", "Ctrl ,"],
     ["Код страницы", "F12"], ["Код элемента: выбрать мышью", "Ctrl Shift C"], ["Консоль", "Ctrl Shift J"],
