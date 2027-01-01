@@ -71,6 +71,46 @@ function prepare(img: HTMLImageElement, c: Cut) {
   return out;
 }
 
+// Обведённое место картинкой: снимок приходит чуть позже текста
+let cutShot: Promise<HTMLCanvasElement> | null = null, cutCame: ((c: HTMLCanvasElement) => void) | null = null;
+const awaitCut = () => { cutShot = new Promise((done) => { cutCame = done; }); };
+
+function gotCut(data: string, cut: Cut & { text?: string }) {
+  const img = new Image(), came = cutCame;
+  img.onload = () => {
+    const c = document.createElement("canvas"), W = img.naturalWidth, H = img.naturalHeight, x = Math.round(cut.x * W), y = Math.round(cut.y * H);
+    c.width = Math.max(1, Math.min(W - x, Math.round(cut.w * W))); c.height = Math.max(1, Math.min(H - y, Math.round(cut.h * H)));
+    c.getContext("2d")!.drawImage(img, -x, -y);
+    came?.(c);
+  };
+  img.src = data;
+  if (!cut.text) readCut(data, cut);
+}
+
+async function bytes64(b: Blob): Promise<string> {
+  return new Promise((done) => { const r = new FileReader(); r.onload = () => done((r.result as string).split(",")[1]); r.readAsDataURL(b); });
+}
+const pngOf = (c: HTMLCanvasElement) => new Promise<Blob>((done) => c.toBlob((b) => done(b!), "image/png"));
+
+/** Точки снизу вверх по три байта: такую картинку из буфера берёт любая программа */
+function dibOf(c: HTMLCanvasElement): Blob {
+  const w = c.width, h = c.height, row = (w * 3 + 3) & ~3, d = c.getContext("2d")!.getImageData(0, 0, w, h).data, out = new Uint8Array(40 + row * h), v = new DataView(out.buffer);
+  v.setUint32(0, 40, true); v.setInt32(4, w, true); v.setInt32(8, h, true); v.setUint16(12, 1, true); v.setUint16(14, 24, true); v.setUint32(20, row * h, true);
+  for (let y = 0; y < h; y++) for (let x = 0, i = (h - 1 - y) * w * 4, o = 40 + y * row; x < w; x++, i += 4) { out[o++] = d[i + 2]; out[o++] = d[i + 1]; out[o++] = d[i]; }
+  return new Blob([out]);
+}
+
+async function takePicture(save: boolean) {
+  const shot = cutShot;
+  closeMenu();
+  const c = await shot;
+  if (!c) return;
+  const text = await bytes64(await pngOf(c));
+  if (!save) { send("pic_copy", { text, dib: await bytes64(dibOf(c)) }); return; }
+  const now = new Date(), two = (n: number) => String(n).padStart(2, "0");
+  send("pic_save", { text, when: `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())} ${two(now.getHours())}-${two(now.getMinutes())}-${two(now.getSeconds())}` });
+}
+
 async function readCut(data: string, cut: Cut) {
   clearTimeout(readerRest);
   let text = "";
@@ -95,13 +135,16 @@ function gotRead(m: { busy?: boolean; fresh?: boolean; text?: string }) {
   const old = $("menu").hidden ? null : $("menu").querySelector<HTMLElement>(".trans.read");
   // Пока читалось, окошко закрыли
   if (!m.busy && !m.fresh && !old) return;
+  if (m.busy || m.fresh) awaitCut();
   const box = el("div", "trans read"), head = el("div", "say"), body = el("div", "told"), foot = el("div", "acts");
   head.append(el("b", "", "Текст"), el("small", "cut", m.busy ? "Читаю…" : m.text ? "Уже скопирован" : ""));
   if (m.busy) body.append(...[0, 1, 2].map(() => el("i", "dotty")));
   else if (!m.text) { body.classList.add("dim"); body.textContent = "Здесь текст не прочитался. Обведи его ещё раз, чуть шире"; }
   const own = m.text ? ownText(m.text) : null;
   if (own) foot.append(button("Перевести", () => send("tr_text", { text: own.value }), "main"), button("Скопировать", () => { closeMenu(); send("copy", { text: own.value }); }));
-  box.append(head, ...(own ? [own] : []), body, el("div", "tongues"), foot);
+  const pic = el("div", "pic"), act = (icon: string, text: string, save: boolean) => { const b = button(text, () => takePicture(save)); b.prepend(svg(icon)); return b; };
+  pic.append(el("small", "", "Картинкой"), act("copy", "Скопировать", false), act("save", "Сохранить", true));
+  box.append(head, ...(own ? [own] : []), body, el("div", "tongues"), foot, pic);
   if (!old) { popMenu($("grab"), [box]); return; }
   const was = old.offsetHeight;
   old.replaceWith(box);

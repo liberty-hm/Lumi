@@ -74,7 +74,7 @@
 output { min-width: 38px; text-align: right; color: var(--dim); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .slide.hue { background: none; }
 .slide.hue i { inset: 8px 4px; width: auto; border-radius: 4px; background: linear-gradient(90deg in hsl longer hue, hsl(0 62% 62%), hsl(360 62% 62%)); }
-.slide.hue input::-webkit-slider-thumb { background: var(--accent); box-shadow: 0 0 0 2.5px #fff, 0 1px 5px 2px rgb(0 0 0 / .3); }
+.slide.hue input::-webkit-slider-thumb { background: var(--thumb, var(--accent)); box-shadow: 0 0 0 2.5px #fff, 0 1px 5px 2px rgb(0 0 0 / .3); }
 
 .swatches { display: flex; gap: 9px; }
 .swatches button { width: 24px; height: 24px; border-radius: 50%; transition: transform var(--spring); }
@@ -230,6 +230,10 @@ output { min-width: 38px; text-align: right; color: var(--dim); font-size: 12.5p
 .trans .told:empty { margin: 5px 0; padding: 0; }
 .trans .tongues:empty { display: none; }
 .trans.read { overflow: clip; }
+.trans .pic { display: flex; align-items: center; gap: 6px; margin: 9px 4px 0; padding-top: 9px; border-top: 1px solid var(--line); }
+.trans .pic small { flex: 1; color: var(--faint); font-size: 12px; }
+.trans .pic .btn { display: flex; align-items: center; gap: 6px; }
+.trans .pic svg { width: 13px; height: 13px; }
 /* Верх карточки всегда цвета pop: там она срастается с вкладкой. Свет темы — снизу */
 #menu:has(.player) { width: 300px; background: radial-gradient(75% 90% at 100% 110%, color-mix(in srgb, var(--accent2) 24%, transparent), transparent), radial-gradient(75% 90% at 0 110%, color-mix(in srgb, var(--accent) 20%, transparent), transparent), linear-gradient(var(--pop), var(--pop2)); }
 .player .song { gap: 10px; }

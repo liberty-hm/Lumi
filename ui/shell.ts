@@ -1,7 +1,9 @@
 interface State {
   tabs: Tab[]; active: number | null; back: boolean; forward: boolean;
   maximized: boolean; top: (Site & { icon: string })[]; tiles: string[]; closed: (Site & { icon: string })[]; bar: boolean; reopen: boolean; starred: boolean; shop: Shop;
+  pairs: [left: number, right: number, part: number][]; beside: number | null;
 }
+let state: State | null = null;
 
 const rows = new Map<number, HTMLElement>();
 let dragged = 0;
@@ -32,7 +34,8 @@ function makeRow(id: number): HTMLElement {
   row.ondragstart = () => { dragged = id; };
   row.ondragover = () => row.classList.toggle("over", dragged !== id);
   row.ondragleave = () => row.classList.remove("over");
-  row.ondragend = () => { dragged = 0; };
+  row.ondrag = (e) => carried(e, id);
+  row.ondragend = () => { dragged = 0; offerSides(false); };
   row.ondrop = () => {
     row.classList.remove("over");
     if (!dragged || dragged === id) return;
@@ -55,6 +58,9 @@ function tabMenu(row: HTMLElement, id: number) {
   popMenu(row, [
     item("plus", "Новая вкладка справа", "", act("right")),
     el("hr"),
+    ...(pairOf(id)
+      ? [...(state!.beside === id || (state!.beside !== null && state!.active === id) ? [item("swap", "Поменять местами", "", () => send("pair", { id, text: pairOf(id)![0] === id ? "right" : "left" }))] : []), item("split", "Развести вкладки", "", () => send("unpair", { id }))]
+      : [item("split", "Открыть рядом", "", () => send("pair", { id, text: "right" }), !canPair(id))]),
     item("reload", "Обновить", "", act("reload"), t.inner),
     item("copy", "Дублировать", "", act("duplicate"), t.inner),
     item("pin", t.pinned ? "Открепить" : "Закрепить", "", act("pin"), t.inner || t.private),
@@ -70,6 +76,7 @@ function tabMenu(row: HTMLElement, id: number) {
 
 function render(s: State & Shared) {
   shared = s;
+  state = s;
   reopen = s.reopen;
   dress(s.settings);
   const list = $("tabs"), next = s.tabs.find((t) => t.id === s.active) ?? null;
@@ -88,7 +95,7 @@ function render(s: State & Shared) {
     const name = t.title || pretty(t.url) || (t.private ? "Инкогнито" : "Новая вкладка");
     const on = t.id === s.active;
     const appeared = on && !row.classList.contains("on");
-    row.className = `tab${on ? " on" : ""}${t.waiting ? " loading" : ""}${t.asleep ? " asleep" : ""}${t.pinned ? " pin" : ""}${t.muted ? " muted" : ""}${t.asks ? " asks" : ""}${t.sound && moving() ? " sounds" : ""}${t.id === fused ? " fused" : ""}${t.private && !t.blank ? " private" : ""}`;
+    row.className = `tab${on ? " on" : ""}${t.id === s.beside ? " mate" : ""}${t.waiting ? " loading" : ""}${t.asleep ? " asleep" : ""}${t.pinned ? " pin" : ""}${t.muted ? " muted" : ""}${t.asks ? " asks" : ""}${t.sound && moving() ? " sounds" : ""}${t.id === fused ? " fused" : ""}${t.private && !t.blank ? " private" : ""}`;
     // У вкладки с музыкой вместо подсказки пульт
     row.title = t.played ? "" : name;
     row.dataset.loud = String(loudOf(t.id));
@@ -121,6 +128,7 @@ function render(s: State & Shared) {
   if (switched) { resetFields(); closeMenu(); }
   loading = !!tab?.loading;
   document.body.className = `${s.maximized ? "maximized " : ""}${loading ? "loading" : ""}${tab?.private ? " private" : ""}${tab && !tab.inner ? " paged" : ""}`;
+  drawPair(s);
   if (changed) greet();
   $<HTMLButtonElement>("back").disabled = !s.back;
   $<HTMLButtonElement>("forward").disabled = !s.forward;
@@ -322,7 +330,7 @@ document.addEventListener("mousedown", (e) => {
   const t = e.target as HTMLElement;
   if (e.button !== 0) return;
   if (t.dataset.edge) send("resize", { text: t.dataset.edge });
-  else if (!t.closest("button, label, .tab, #drop, #menu, #inner, #talk, #seek")) send(e.detail === 2 ? "max" : "drag");
+  else if (!t.closest("button, label, .tab, #drop, #menu, #inner, #talk, #seek, #split, .side-drop")) send(e.detail === 2 ? "max" : "drag");
 });
 
 host.addEventListener("message", (e: any) => {
@@ -342,14 +350,14 @@ host.addEventListener("message", (e: any) => {
   else if (m.t === "otp") gotCodes(m);
   else if (m.t === "play") gotPlay(m);
   else if (m.t === "art") gotArt(m);
-  else if (m.t === "sound") gotSound(m);
+  else if (m.t === "sound") { gotSound(m); wallHears(); }
   else if (m.t === "tr") gotTranslated(m);
   else if (m.t === "logins") gotLogins(m);
   else if (m.t === "pass") gotPass(m);
   else if (m.t === "otp_no") { notice(m.text); if (shown.startsWith("[") && section === "otp") redraw(); }
   else if (m.t === "otp_shut") closeMenu();
   else if (m.t === "qr") qrReady?.();
-  else if (m.t === "shot") m.cut ? readCut(m.data, m.cut) : gotShot(m.data);
+  else if (m.t === "shot") m.cut ? gotCut(m.data, m.cut) : gotShot(m.data);
   else if (m.t === "read") gotRead(m);
   else if (m.t === "read_lib") readerCame?.(m.parts);
   else if (m.t === "offer") offerMenu(m);

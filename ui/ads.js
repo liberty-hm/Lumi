@@ -107,6 +107,8 @@
   const later = () => { if (!timer && late.length) timer = setTimeout(sweep, Math.max(0, last - performance.now())); };
   const generic = cfg.generic && top === self && post;
   if (generic || late.length) {
+    // Быстрая страница успевает нарисовать начало раньше, чем придут правила
+    if (generic && document.documentElement) { for (const e of all("*")) look(e); ask(); }
     new MutationObserver((list) => {
       if (generic) {
         for (const m of list) {

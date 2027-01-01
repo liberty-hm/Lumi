@@ -62,6 +62,8 @@ pub enum Ev {
     Icon(u64, String),
     Popup { opener: u64, background: bool, popup: Popup },
     Fullscreen(u64, bool),
+    /// Страница получила клавиатуру
+    Focused(u64),
     Close(u64),
     Extensions(Vec<crate::profile::Extension>),
     ExtensionAdded(crate::profile::Extension, String),
@@ -92,6 +94,10 @@ pub enum Ev {
     /// Вкладка заиграла или замолчала
     Sound(u64, bool),
     Translate(u64, String),
+    /// Видео вкладки ушло в окошко (`on`) или его там больше нет; `tab` — просили вернуться на вкладку
+    Floated(u64, String),
+    /// Есть ли на вкладке недописанный текст
+    Draft(u64, bool),
     /// Выделено для копирования: вкладка, какой это был раз и текст; `None` — выделить здесь нельзя
     Grabbed(u64, u64, String),
     /// Чем кончилась вставка пароля
@@ -333,9 +339,11 @@ fn setup_page(c: &ICoreWebView2Controller, id: u64, private: bool, ads: &Rc<Ads>
         let own = w.Settings()?.cast::<ICoreWebView2Settings4>()?;
         own.SetIsPasswordAutosaveEnabled(false)?;
         own.SetIsGeneralAutofillEnabled(false)?;
-        let b = bus.clone();
+        let (b, f) = (bus.clone(), bus.clone());
+        c.add_GotFocus(&FocusChangedEventHandler::create(Box::new(move |_, _| { f.send(Ev::Focused(id)); Ok(()) })), &mut tok)?;
         c.add_ZoomFactorChanged(&ZoomFactorChangedEventHandler::create(Box::new(move |_, _| { b.send(Ev::Zoom(id)); Ok(()) })), &mut tok)?;
         w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(format!("if (window === top) {}()", play_js())), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
+        w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script(include_str!("../ui/draft.js"))), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
         w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(STORE_JS), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
 
         w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(format!("if (window === top && window.chrome?.webview) ({})(chrome.webview.postMessage.bind(chrome.webview))", script(include_str!("../ui/pass.js")).trim())), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
@@ -543,6 +551,28 @@ pub fn play(web: &ICoreWebView2, id: u64, what: &str, value: f64, bus: &Bus) {
     let js = format!("{}({}, {value})", play_js(), serde_json::json!(what));
     let done = ExecuteScriptCompletedHandler::create(Box::new(move |_, r| {
         bus.send(Ev::Play(id, serde_json::from_str(&r).unwrap_or_default()));
+        Ok(())
+    }));
+    let _ = unsafe { web.ExecuteScript(&HSTRING::from(js), &done) };
+}
+
+/// Видео уходит в окошко ("go"), возвращается ("back") или ждём, пока окошко закроют ("wait")
+pub fn float(web: &ICoreWebView2, id: u64, ask: &'static str, bus: &Bus) {
+    let bus = bus.clone();
+    let js = format!("({})({})", script(include_str!("../ui/floatin.js")).trim(), serde_json::json!(ask));
+    crate::bubble::ask(web, "", "Runtime.evaluate", &serde_json::json!({"expression": js, "userGesture": ask == "go", "awaitPromise": true, "returnByValue": true}), move |v| {
+        if ask != "back" {
+            bus.send(Ev::Floated(id, v["result"]["value"].as_str().unwrap_or("").to_owned()));
+        }
+    });
+}
+
+/// Спрашивает страницу и её рамки, не остался ли там недописанный текст
+pub fn draft(web: &ICoreWebView2, id: u64, bus: &Bus) {
+    let bus = bus.clone();
+    let js = r#"(() => { const key = Symbol.for("lumi.draft"), look = (w) => { try { return !!w[key]?.() || Array.from(w).some(look); } catch { return false; } }; return look(window); })()"#;
+    let done = ExecuteScriptCompletedHandler::create(Box::new(move |_, r| {
+        bus.send(Ev::Draft(id, r == "true"));
         Ok(())
     }));
     let _ = unsafe { web.ExecuteScript(&HSTRING::from(js), &done) };

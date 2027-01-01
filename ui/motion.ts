@@ -203,7 +203,7 @@ function soon(run: () => void, frames = 4) {
   step(frames);
 }
 
-type Pop = "menu" | "drop" | "toast" | "talk";
+type Pop = "menu" | "drop" | "toast" | "talk" | "left" | "right";
 const holes = new Map<Pop, { x: number; y: number; w: number; h: number }>();
 /** Место окошка поверх сайта: страница под ним вырезается. Растёт вырез только после того, как окошко нарисовано */
 function hole(key: Pop, r?: { x: number; y: number; w: number; h: number }) {

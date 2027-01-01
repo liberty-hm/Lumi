@@ -19,10 +19,10 @@ use tao::{
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, TrySuspendCompletedHandler};
 use windows::{
     Win32::{
-        Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
             Dwm::{DWMWINDOWATTRIBUTE, DwmSetWindowAttribute},
-            Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, RGN_DIFF, SetWindowRgn},
+            Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, RGN_DIFF, ScreenToClient, SetWindowRgn},
         },
         System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW},
         UI::{
@@ -66,7 +66,12 @@ const SHELL_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/shell.html"));
 const TOP: f64 = 44.0;
 /// Панель закладок под полосой вкладок
 const BAR: f64 = 32.0;
+/// Две страницы рядом: зазор между ними и место под полоску над открытой. Те же числа в ui/pair.ts
+const GAP: f64 = 8.0;
+const MARK: f64 = 3.0;
 /// Сколько доигрывает уход содержимого; совпадает с GONE в motion.ts
+/// Сколько ждать ответа страницы о недописанном: зависшая не должна мешать себя закрыть
+const DRAFT_WAIT: Duration = Duration::from_millis(500);
 const LEAVE: Duration = Duration::from_millis(190);
 /// То же для всплывающего окна расширения: содержимое гаснет, окно сворачивается (`leave` в bubble.js)
 const BUBBLE_LEAVE: Duration = Duration::from_millis(240);
@@ -204,6 +209,21 @@ struct Cover {
     was: u64,
     view: Option<View>,
     tools: Option<Tools>,
+    /// Страница, которая стояла рядом с ней, и её вкладка: уходят вместе
+    mate: Option<(HWND, u64)>,
+}
+
+/// Две вкладки рядом: левая, правая и доля ширины у левой
+struct Pair {
+    left: u64,
+    right: u64,
+    part: f64,
+}
+
+impl Pair {
+    fn has(&self, id: u64) -> bool {
+        self.left == id || self.right == id
+    }
 }
 
 /// Закрытая страница, которая докачивает файл: движок обрывает загрузки вместе со страницей
@@ -243,6 +263,11 @@ struct Bubble {
     leaving: Option<Instant>,
 }
 
+enum Later {
+    Say(Value),
+    Key(Shortcut),
+}
+
 struct Tab {
     id: u64,
     url: String,
@@ -259,6 +284,8 @@ struct Tab {
     sound: bool,
     /// На этой странице уже что-то играло: у вкладки есть пульт
     played: bool,
+    /// Когда с вкладки уходили, на ней оставался недописанный текст
+    draft: bool,
     /// Громкость вкладки, от 0 до 1
     loud: f64,
     /// Инкогнито: ни истории, ни сеанса, а данные сайтов движок держит в памяти до закрытия последней такой вкладки
@@ -319,6 +346,13 @@ struct App {
     rims: RefCell<Vec<Rim>>,
     /// Вырез только что двигался: последний кадр ещё не показан
     rolling: bool,
+    pairs: Vec<Pair>,
+    /// Вкладка, которая сейчас на экране рядом с активной
+    beside: Option<u64>,
+    /// Обе страницы пары появляются вместе, а не одна рядом с уже открытой
+    joint: bool,
+    /// Вкладка уже на экране: её соседку закрыли, и место просто становится шире
+    stay: Option<u64>,
     fade: Option<Fade>,
     /// Открывается страница самого браузера: прежняя стоит на месте, пока интерфейс не нарисует новую, но не дольше этого срока
     veil: Option<Instant>,
@@ -326,6 +360,18 @@ struct App {
     passes: Passes,
     /// Спросить, сохранить ли пароль
     offers: Vec<Offer>,
+    /// Вкладки, которые закроются, если страница не скажет о недописанном тексте, и до каких пор ждать ответа
+    checks: Vec<(u64, Instant)>,
+    /// Что нажали, пока страница отвечала: выполнится следом, по порядку
+    later: Vec<Later>,
+    /// То же самое, когда закрывают окно
+    quitting: Option<(Vec<u64>, Instant)>,
+    /// Вопросы о недописанном: номер, вкладка и закрывают ли всё окно
+    drafts: Vec<(u64, u64, bool)>,
+    /// Окно разрешили закрыть вместе с недописанным
+    drafts_ok: bool,
+    /// Вкладка, чьё видео сейчас в окошке
+    floating: Option<u64>,
     /// Слушает музыку для волны на вкладке, только пока она видна
     ear: Option<sound::Ear>,
     /// Обложки, которые ещё скачиваются
@@ -537,7 +583,7 @@ pub fn run(dir: PathBuf) -> ! {
     let closed = store.get("closed").and_then(|s| serde_json::from_str::<Vec<Value>>(&s).ok()).unwrap_or_default().iter()
         .map(|v| SavedTab { url: field(v, "url"), title: field(v, "title"), icon: field(v, "icon"), pinned: false }).collect();
     let free = store.get("ads_free").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    let ads = Ads::new(dir.join("Filters"), &bus, settings.on("ads"), free, !in_background());
+    let ads = Ads::new(dir.join("Filters"), &bus, settings.on("ads"), settings.on("cookies"), free, !in_background());
     let zooms = store.get("zooms").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     catch_links(hwnd(&window), &bus);
     let mut app = App {
@@ -548,11 +594,21 @@ pub fn run(dir: PathBuf) -> ! {
         holes: vec![],
         rims: RefCell::default(),
         rolling: false,
+        pairs: vec![],
+        beside: None,
+        joint: false,
+        stay: None,
         fade: None,
         veil: None,
         otp: Otp::load(&store),
         passes: Passes::load(&store),
         offers: vec![],
+        checks: vec![],
+        later: vec![],
+        quitting: None,
+        drafts: vec![],
+        drafts_ok: false,
+        floating: None,
         arts: vec![],
         ear: None,
         engine: 0,
@@ -629,6 +685,16 @@ pub fn run(dir: PathBuf) -> ! {
         let id = app.add_tab(s.url, None, None);
         let t = app.tab_mut(id).unwrap();
         (t.title, t.icon, t.pinned) = (s.title, s.icon, s.pinned);
+    }
+    if restore {
+        let pairs: Vec<(usize, usize, f64)> = app.store.get("pairs").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        for (l, r, part) in pairs {
+            if let (Some(l), Some(r)) = (app.tabs.get(l).map(|t| t.id), app.tabs.get(r).map(|t| t.id))
+                && l != r && !app.pairs.iter().any(|p| p.has(l) || p.has(r))
+            {
+                app.pairs.push(Pair { left: l, right: r, part: part.clamp(0.2, 0.8) });
+            }
+        }
     }
     app.active = app.tabs.get(active).or(app.tabs.last()).filter(|_| restore).map(|t| t.id);
     if let Some(arg) = std::env::args().nth(1).filter(|_| !reborn) {
@@ -707,6 +773,8 @@ pub fn run(dir: PathBuf) -> ! {
                 .map(|(_, at)| at)
                 .into_iter()
                 .chain(app.leaving)
+                .chain(app.checks.iter().map(|c| c.1))
+                .chain(app.quitting.as_ref().map(|q| q.1))
                 .chain(app.bubble.as_ref().and_then(|b| b.leaving.or(b.force)))
                 .chain(app.cover.as_ref().and(app.reveal.as_ref()).map(|r| r.uncover))
                 .chain(app.reveal.as_ref().map(|r| r.force))
@@ -747,6 +815,7 @@ impl App {
             None => {}
         }
         if self.ads.poll() {
+            self.ads.redo(&self.bus, !in_background());
             self.reset_ads();
             self.push = true;
         }
@@ -796,7 +865,7 @@ impl App {
             Ev::Changed(id) => self.refresh(id),
             Ev::Arrived(id, nav) => {
                 let first = self.tab_mut(id).is_some_and(|t| {
-                    (t.talks, t.hush, t.played) = (0, false, t.sound);
+                    (t.talks, t.hush, t.played, t.draft) = (0, false, t.sound, false);
                     std::mem::replace(&mut t.doc, nav) == 0
                 });
                 self.refresh(id);
@@ -884,7 +953,7 @@ impl App {
                 if let Some(t) = self.tab_mut(id) {
                     t.back = true;
                 }
-                self.close(id);
+                self.close_sure(id);
             }
             Ev::Ask(a) => self.asked_by(a),
             Ev::Login(id, from, said) => self.login_says(id, &from, &serde_json::from_str(&said).unwrap_or_default()),
@@ -900,6 +969,30 @@ impl App {
                     self.post(now);
                 }
             }
+            Ev::Floated(id, now) => {
+                if now == "on" {
+                    self.floating = Some(id);
+                    if self.active == Some(id) {
+                        // Вернулись раньше, чем видео успело уйти
+                        self.float_back(id);
+                    } else if let Some(v) = self.tab(id).and_then(|t| t.view.as_ref()) {
+                        webview::float(&v.web, id, "wait", &self.bus);
+                    }
+                } else if self.floating.take_if(|f| *f == id).is_some() && now == "tab" {
+                    self.activate(id);
+                    self.unfold();
+                    if !in_background() {
+                        self.window.set_focus();
+                    }
+                }
+            }
+            // Щёлкнули по странице, которая стоит рядом
+            Ev::Focused(id) => {
+                if self.beside == Some(id) {
+                    self.activate(id);
+                }
+            }
+            Ev::Draft(id, left) => self.draft_says(id, left),
             Ev::Sound(id, on) => {
                 if let Some(t) = self.tab_mut(id) {
                     t.sound = on;
@@ -922,6 +1015,10 @@ impl App {
                         self.notice("Копирование выключено");
                     } else if !text.is_empty() {
                         self.text_read(&text, true);
+                        // Снимок места пригодится, если оно нужно картинкой
+                        if let Some(web) = self.active_web() {
+                            let _ = webview::shot(web, cut, &self.bus);
+                        }
                     } else if let Some(web) = self.active_web() {
                         self.focus_shell();
                         self.post(json!({"t": "read", "busy": true}));
@@ -1095,6 +1192,10 @@ impl App {
         let id = m["id"].as_u64().unwrap_or(0);
         let arg = m["text"].as_str().unwrap_or("");
         let kind = m["t"].as_str().unwrap_or("");
+        if !self.checks.is_empty() && matches!(kind, "select" | "close" | "move" | "new" | "open" | "page" | "act" | "tab" | "quit") {
+            self.later.push(Later::Say(m.clone()));
+            return;
+        }
         if matches!(kind, "select" | "close" | "new" | "open" | "page" | "ext_off" | "ext_remove" | "ext_update" | "bubble_close" | "quit") {
             self.close_bubble();
         }
@@ -1264,6 +1365,17 @@ impl App {
             "bubble_at" => self.place_bubble(["x", "y", "w", "h"].map(|k| m[k].as_f64().unwrap_or(0.0))),
             "unfocus" => self.focus(),
             "page" => self.open_inner(arg),
+            "pair" => self.pair(id, arg == "left"),
+            "unpair" => self.unpair(id),
+            "part" => {
+                if let (Some(a), Some(_), Some(v)) = (self.active, self.beside, m["v"].as_f64())
+                    && let Some(p) = self.pairs.iter_mut().find(|p| p.has(a))
+                {
+                    p.part = v.clamp(0.2, 0.8);
+                    self.layout();
+                    self.touch();
+                }
+            }
             "dark" => {
                 let value = if self.dark_on() { "off" } else { "on" };
                 self.message(&json!({"t": "set", "key": "dark", "value": value}));
@@ -1319,6 +1431,9 @@ impl App {
                         if self.active.and_then(|id| self.tab(id)).is_some_and(|t| !t.inner() && t.view.is_some()) {
                             self.shortcut(Shortcut::Reload);
                         }
+                    }
+                    if m["key"] == "cookies" {
+                        self.ads.calm(self.settings.on("cookies"), &self.bus, !in_background());
                     }
                     if m["key"] == "bar" {
                         self.layout();
@@ -1540,6 +1655,19 @@ impl App {
                 ]}));
             }
             "copy" => self.copy_text(arg),
+            "pic_copy" => {
+                let (png, dib) = (otp::unbase64(arg).unwrap_or_default(), otp::unbase64(m["dib"].as_str().unwrap_or("")).unwrap_or_default());
+                let done = if in_background() { self.post(json!({"t": "copied", "png": png.len(), "dib": dib.len()})); true } else { otp::copy_picture(hwnd(&self.window), &png, &dib) };
+                self.notice(if done { "Картинка скопирована" } else { "Буфер обмена занят другой программой, попробуй ещё раз" });
+            }
+            "pic_save" => {
+                let dir = self.shell_ctl.as_ref().map_or(String::new(), |s| profile::downloads(&s.web));
+                // Имя собирает интерфейс из даты: ничего, кроме цифр и чёрточек, в нём быть не должно
+                let when: String = m["when"].as_str().unwrap_or("").chars().filter(|c| c.is_ascii_digit() || "- ".contains(*c)).collect();
+                let path = (1..100).map(|n| Path::new(&dir).join(if n > 1 { format!("Lumi {when} ({n}).png") } else { format!("Lumi {when}.png") })).find(|p| !p.exists());
+                let done = !dir.is_empty() && otp::unbase64(arg).zip(path).is_some_and(|(png, path)| std::fs::write(path, png).is_ok());
+                self.notice(if done { "Картинка сохранена в папку загрузок" } else { "Картинка не сохранилась: папка загрузок недоступна" });
+            }
             "tr_text" => {
                 let to = m["to"].as_str().filter(|to| self.settings.set("translate", (*to).into()));
                 if to.is_some() {
@@ -1598,6 +1726,16 @@ impl App {
                 let done = self.passes.export(m["password"].as_str().unwrap_or("")).and_then(|file| std::fs::write(&path, file).map_err(|e| format!("Копия не сохранилась: {e}")));
                 self.notice(&done.map_or_else(|e| e, |()| "Копия сохранена. Держи её не только на этом компьютере".into()));
             }
+            "ask" if self.drafts.iter().any(|d| d.0 == id) => {
+                let i = self.drafts.iter().position(|d| d.0 == id).unwrap_or(0);
+                let (_, tab, quit) = self.drafts.remove(i);
+                self.push = true;
+                match (m["yes"] == true, quit) {
+                    (true, true) => self.quit_clean(),
+                    (true, false) => self.close_sure(tab),
+                    _ => self.focus(),
+                }
+            }
             "ask" => {
                 if let Some(i) = self.asks.iter().position(|a| a.n == id) {
                     let a = self.asks.remove(i);
@@ -1651,6 +1789,10 @@ impl App {
     }
 
     fn shortcut(&mut self, k: Shortcut) {
+        if !self.checks.is_empty() {
+            self.later.push(Later::Key(k));
+            return;
+        }
         // Esc и Ctrl+W относятся к всплывающему окну, пока оно открыто
         if self.close_bubble() && matches!(k, Shortcut::CloseTab | Shortcut::Escape) {
             self.focus();
@@ -1829,6 +1971,7 @@ impl App {
             muted: false,
             sound: false,
             played: false,
+            draft: false,
             loud: 1.,
             private: false,
             nav: 0,
@@ -1923,19 +2066,56 @@ impl App {
         if self.active != Some(id) {
             self.close_bubble();
         }
+        // Она уже на экране рядом с активной: меняется только то, чей адрес показан вверху
+        if self.beside == Some(id) && self.active.is_some_and(|a| a != id && self.mate(a) == Some(id)) {
+            if let Some(r) = self.reveal.as_ref().map(|r| r.tab) {
+                self.show_page(r);
+            }
+            self.beside = self.active.replace(id);
+            self.layout();
+            self.push = true;
+            self.touch();
+            return self.focus();
+        }
+        let stays = self.stay.take() == Some(id);
+        let old = self.beside.take();
         let before = self.active.replace(id);
+        let now = self.mate(id);
+        // Что было на экране и теперь уходит
+        let was = match &self.reveal { None => [before, old], Some(_) if !self.joint => [None, old], Some(_) => [None, None] };
+        let gone: Vec<u64> = was.into_iter().flatten().filter(|b| *b != id && Some(*b) != now).collect();
+        if before != Some(id) {
+            self.joint = now.is_some_and(|n| Some(n) != before && Some(n) != old);
+            self.float_back(id);
+            if let Some(n) = now {
+                self.float_back(n);
+            }
+            for b in [before, old].into_iter().flatten().filter(|b| *b != id && Some(*b) != now) {
+                self.left(b);
+            }
+            // Возвращаемся к той из двух, что стояла рядом с прежней: в уходящей паре главной становится она
+            for c in [&mut self.cover, &mut self.below].into_iter().flatten() {
+                if let (Some((h, m)), Some(t)) = (c.mate, c.tab)
+                    && m == id
+                {
+                    if let Some(f) = self.fade.as_mut().filter(|f| f.host == c.host) {
+                        f.host = h;
+                    }
+                    (c.mate, c.host, c.tab) = (Some((c.host, t)), h, Some(m));
+                }
+            }
+        }
         // Новая вкладка ещё ничего не нарисовала, а у открытой раньше движок на миг показал бы старый кадр целиком.
         // Поэтому страница сначала рисуется за краем окна, а прежняя остаётся на экране
         let same = before == Some(id);
         // Поиск со стартового экрана открывается в той же вкладке, но страница в ней тоже новая
         let fresh = self.tab(id).is_some_and(|t| t.host.is_none());
-        let hold = fresh || (!same && self.animate_sites());
+        let hold = fresh || (!same && !stays && self.animate_sites());
         if !same {
-            if self.reveal.is_none()
-                && let Some(host) = before.and_then(|b| self.tab(b)).and_then(|t| t.host)
-            {
+            let hosts: Vec<(HWND, u64)> = gone.iter().filter_map(|b| Some((self.tab(*b)?.host?, *b))).collect();
+            if let Some(&(host, tab)) = hosts.first() {
                 // Уходит страница, которая сама ещё проявлялась: под ней видна предыдущая
-                let under = self.cover.replace(Cover { host, tab: before, was: 0, view: None, tools: None });
+                let under = self.cover.replace(Cover { host, tab: Some(tab), was: 0, view: None, tools: None, mate: hosts.get(1).copied() });
                 if let Some(old) = std::mem::replace(&mut self.below, under) {
                     self.discard(old);
                 }
@@ -1943,9 +2123,11 @@ impl App {
             self.reveal = None;
             self.veil = None;
         }
-        self.ensure_view(id);
-        if self.tab(id).is_some_and(|t| t.asleep) {
-            self.tell_dark(id, true);
+        for id in [Some(id), now].into_iter().flatten() {
+            self.ensure_view(id);
+            if self.tab(id).is_some_and(|t| t.asleep) {
+                self.tell_dark(id, true);
+            }
         }
         let host = self.tab(id).and_then(|t| t.host);
         if !same && self.cover.as_ref().is_some_and(|c| Some(c.host) == host) {
@@ -1957,15 +2139,15 @@ impl App {
         } else if !same && let Some(back) = self.below.take_if(|c| Some(c.host) == host) {
             // Вернулись на ту, что видна под проявляющейся: меняем их местами, картинка на экране та же
             let part = self.fade.as_ref().map_or(1.0, Fade::now);
-            set_alpha(back.host, level(1.0 - part));
+            self.alpha(back.host, level(1.0 - part));
             let _ = unsafe { SetWindowPos(back.host, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE) };
             if let Some(c) = &self.cover {
-                set_alpha(c.host, 255);
+                self.alpha(c.host, 255);
             }
             self.fade = Some(Fade::new(back.host, true, 1.0 - part));
         } else if hold && host.is_some() {
             // Загрузка не помеха: некоторые сайты догружают рекламу минутами
-            if let Some(v) = self.tab(id).and_then(|t| t.view.as_ref()) {
+            for v in [Some(id), now.filter(|_| self.joint)].into_iter().flatten().filter_map(|t| self.tab(t)?.view.as_ref()) {
                 let _ = webview::animate_now(&v.web, "again");
             }
             let after = |ms| Instant::now() + Duration::from_millis(ms);
@@ -1976,16 +2158,17 @@ impl App {
             });
         } else if !same {
             match host {
+                Some(_) if stays => {}
                 Some(h) => self.enter(h),
                 None => self.leave_cover(),
             }
         }
-        let kept = [&self.cover, &self.below].map(|c| c.as_ref().map(|c| c.host));
+        let kept: Vec<Option<HWND>> = [&self.cover, &self.below].into_iter().flatten().flat_map(|c| [Some(c.host), c.mate.map(|m| m.0)]).collect();
         for t in &mut self.tabs {
-            if t.host.is_some() && t.id != id && kept.contains(&t.host) {
+            let on = t.id == id || Some(t.id) == now;
+            if t.host.is_some() && !on && kept.contains(&t.host) {
                 continue;
             }
-            let on = t.id == id;
             if on {
                 (t.seen, t.asleep) = (Instant::now(), false);
             }
@@ -2001,10 +2184,143 @@ impl App {
                 }
             }
         }
+        self.beside = now;
         self.layout();
+        if stays {
+            self.melt();
+        }
+        self.solid();
         self.push = true;
         self.touch();
         if self.tab(id).is_some_and(Tab::blank) { self.focus_field("find") } else { self.focus() }
+    }
+
+    /// Со вкладки ушли: проверяем недописанное и отправляем видео в окошко
+    fn left(&self, id: u64) {
+        if let Some(v) = self.tab(id).and_then(|t| t.view.as_ref()) {
+            webview::draft(&v.web, id, &self.bus);
+            if self.settings.on("float") {
+                webview::float(&v.web, id, "go", &self.bus);
+            }
+        }
+    }
+
+    // ---- две страницы рядом
+
+    fn mate(&self, id: u64) -> Option<u64> {
+        let p = self.pairs.iter().find(|p| p.has(id))?;
+        let other = if p.left == id { p.right } else { p.left };
+        self.tab(other).filter(|t| !t.inner()).map(|t| t.id)
+    }
+
+    /// Ставит вкладку слева или справа от открытой; если это она сама — рядом с той, что смотрели перед ней
+    fn pair(&mut self, id: u64, left: bool) {
+        self.finish_closing();
+        let site = |t: &&Tab| !t.inner() && !t.blank();
+        let Some(active) = self.active else { return };
+        let other = if id == active {
+            self.tabs.iter().filter(site).filter(|t| t.id != id).max_by_key(|t| (self.beside == Some(t.id), t.seen)).map(|t| t.id)
+        } else {
+            Some(active)
+        };
+        let Some(other) = other.filter(|o| [id, *o].iter().all(|i| self.tab(*i).is_some_and(|t| site(&t)))) else {
+            return self.notice("Рядом встают две вкладки с сайтами");
+        };
+        let (l, r) = if left { (id, other) } else { (other, id) };
+        if let Some(p) = self.pairs.iter_mut().find(|p| p.has(id) && p.has(other)) {
+            if p.left != l {
+                (p.left, p.right, p.part) = (l, r, 1.0 - p.part);
+            }
+            self.layout();
+            self.push = true;
+            return self.touch();
+        }
+        self.unpair(active);
+        self.settle();
+        self.uncover();
+        self.pairs.retain(|p| !p.has(id) && !p.has(other));
+        self.pairs.push(Pair { left: l, right: r, part: 0.5 });
+        // В полосе они тоже становятся соседними
+        if let (Some(a), Some(b)) = (self.tabs.iter().position(|t| t.id == id), self.tab(other).map(|t| t.pinned))
+            && self.tabs[a].pinned == b
+        {
+            let t = self.tabs.remove(a);
+            let at = self.tabs.iter().position(|t| t.id == other).unwrap_or(0) + usize::from(!left);
+            self.tabs.insert(at, t);
+        }
+        self.activate(if id == active { other } else { id });
+    }
+
+    /// Разводит вкладки: открытая остаётся на весь экран
+    fn unpair(&mut self, id: u64) {
+        let Some(i) = self.pairs.iter().position(|p| p.has(id)) else { return };
+        let p = self.pairs.remove(i);
+        (self.push, self.joint) = (true, self.joint && self.beside.is_none_or(|b| !p.has(b)));
+        self.touch();
+        let Some(b) = self.beside.take_if(|b| p.has(*b)) else { return };
+        self.left(b);
+        let Some(host) = self.tab(b).and_then(|t| t.host) else { return self.layout() };
+        let went = Cover { host, tab: Some(b), was: 0, view: None, tools: None, mate: None };
+        if self.reveal.is_some() {
+            self.discard(went);
+            self.layout();
+        } else {
+            self.settle();
+            self.uncover();
+            self.cover = Some(went);
+            self.layout();
+            self.melt();
+        }
+    }
+
+    /// Прежняя страница растворяется поверх той, что уже стоит на своём месте
+    fn melt(&mut self) {
+        if let Some(c) = &self.cover {
+            let _ = unsafe { SetWindowPos(c.host, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE) };
+        }
+        self.dissolve();
+    }
+
+    /// Прозрачность страницы и той, что появляется или уходит вместе с ней
+    fn alpha(&self, host: HWND, a: u8) {
+        set_alpha(host, a);
+        let gone = [&self.cover, &self.below].into_iter().flatten().find(|c| c.host == host);
+        let mate = match gone {
+            Some(c) => c.mate.map(|m| m.0),
+            None => self.twin(host),
+        };
+        if let Some(m) = mate {
+            set_alpha(m, a);
+        }
+    }
+
+    /// Страница, которая проявляется вместе с этой
+    fn twin(&self, host: HWND) -> Option<HWND> {
+        let id = self.tabs.iter().find(|t| t.host == Some(host)).filter(|_| self.joint)?.id;
+        self.tab(self.mate(id)?)?.host
+    }
+
+    /// Открытые страницы, которые уже не проявляются, не должны остаться полупрозрачными: проявление могли прервать
+    fn solid(&self) {
+        let fading = self.fade.as_ref().map(|f| f.host);
+        let twin = fading.and_then(|h| self.twin(h));
+        for host in [self.active, self.beside].into_iter().flatten().filter_map(|id| self.tab(id)?.host) {
+            if Some(host) != fading && Some(host) != twin {
+                set_alpha(host, 255);
+            }
+        }
+    }
+
+    /// Страницы на экране: вкладка, левый край и ширина
+    fn places(&self, w: i32) -> Vec<(u64, i32, i32)> {
+        let Some(id) = self.active else { return vec![] };
+        let pair = self.beside.filter(|_| !self.fullscreen).and_then(|b| Some((b, self.pairs.iter().find(|p| p.has(id) && p.has(b))?)));
+        let Some((b, p)) = pair else { return vec![(id, 0, w)] };
+        let gap = self.scale(GAP);
+        let l = (f64::from(w - gap) * p.part).round() as i32;
+        let [left, right] = [(p.left, 0, l), (p.right, l + gap, w - gap - l)];
+        // Открытая идёт последней: она выше остальных
+        if p.left == b { vec![left, right] } else { vec![right, left] }
     }
 
     /// Создаёт движок для вкладки при первом обращении к ней
@@ -2026,7 +2342,7 @@ impl App {
     }
 
     fn page_ready(&mut self, id: u64, made: windows::core::Result<ICoreWebView2Controller>) {
-        let (active, animate, bus) = (self.active == Some(id), self.animate_sites(), self.bus.clone());
+        let (active, animate, bus) = (self.active == Some(id) || self.beside == Some(id), self.animate_sites(), self.bus.clone());
         let (dark, version, on) = (self.dark_cfg.clone(), self.dark_ver, self.dark_on());
         let env = self.env.clone();
         self.ads.wait();
@@ -2123,8 +2439,101 @@ impl App {
         self.touch();
     }
 
-    /// Закрывает вкладку; открытая сначала доигрывает уход содержимого
+    /// Закрывает вкладку, если на ней не остался недописанный текст
     fn close(&mut self, id: u64) {
+        if self.checks.iter().any(|c| c.0 == id) || self.drafts.iter().any(|d| d.1 == id && !d.2) {
+            return;
+        }
+        let Some(t) = self.tab(id) else { return };
+        match &t.view {
+            // Спящая страница не ответит: помним, что на ней было
+            Some(_) if t.asleep && t.draft => self.ask_draft(id, false),
+            Some(v) if !t.asleep && !t.inner() && !t.blank() => {
+                webview::draft(&v.web, id, &self.bus);
+                self.checks.push((id, Instant::now() + DRAFT_WAIT));
+            }
+            _ => self.close_sure(id),
+        }
+    }
+
+    fn draft_says(&mut self, id: u64, left: bool) {
+        if let Some(t) = self.tab_mut(id) {
+            t.draft = left;
+        }
+        if let Some(i) = self.checks.iter().position(|c| c.0 == id) {
+            self.checks.remove(i);
+            if left {
+                // Второе нажатие подряд относилось к этой же вкладке
+                self.later.retain(|l| !matches!(l, Later::Key(Shortcut::CloseTab)));
+                self.ask_draft(id, false);
+            } else {
+                self.close_sure(id);
+            }
+            self.catch_up();
+        }
+        if let Some((wait, _)) = &mut self.quitting {
+            let n = wait.len();
+            wait.retain(|w| *w != id);
+            if left && wait.len() < n {
+                self.quitting = None;
+                self.ask_draft(id, true);
+            } else if wait.is_empty() {
+                self.quit_clean();
+            }
+        }
+    }
+
+    /// Спрашивает на самой вкладке: видно, что именно пропадёт
+    fn ask_draft(&mut self, id: u64, quit: bool) {
+        self.drafts.retain(|d| !d.2 && d.1 != id);
+        self.asked += 1;
+        let first = self.drafts.is_empty();
+        self.drafts.push((self.asked, id, quit));
+        if first && self.active != Some(id) {
+            self.activate(id);
+        }
+        if self.active == Some(id) {
+            self.close_bubble();
+            self.set_fullscreen(false);
+            self.focus_shell();
+        }
+        self.push = true;
+    }
+
+    /// Выполняет отложенное; если опять пришлось ждать страницу, остаток снова встанет в очередь
+    fn catch_up(&mut self) {
+        if self.checks.is_empty() {
+            for l in std::mem::take(&mut self.later) {
+                match l {
+                    Later::Say(m) => self.message(&m),
+                    Later::Key(k) => self.shortcut(k),
+                }
+            }
+        }
+    }
+
+    /// Страницы, которые не ответили вовремя, закрытию не мешают
+    fn drafts_late(&mut self) {
+        let now = Instant::now();
+        while let Some(i) = self.checks.iter().position(|c| c.1 <= now) {
+            let (id, _) = self.checks.remove(i);
+            self.close_sure(id);
+        }
+        // Вкладку, которую ждали, могли закрыть и без ответа
+        self.catch_up();
+        if self.quitting.take_if(|q| q.1 <= now).is_some() {
+            self.quit_clean();
+        }
+    }
+
+    fn quit_clean(&mut self) {
+        self.quitting = None;
+        self.drafts_ok = true;
+        self.begin_quit(false);
+    }
+
+    /// Открытая вкладка сначала доигрывает уход содержимого
+    fn close_sure(&mut self, id: u64) {
         let Some(t) = self.tab(id) else { return };
         let animated = if t.inner() { self.motion() } else { self.animate_sites() && t.view.is_some() };
         if self.active != Some(id) || !animated || self.closing.is_some() || self.leaving.is_some() {
@@ -2145,6 +2554,7 @@ impl App {
     }
 
     fn finish_leaving(&mut self) {
+        self.drafts_late();
         let now = Instant::now();
         if self.closing.is_some_and(|(_, at)| at <= now) {
             self.finish_closing();
@@ -2180,7 +2590,7 @@ impl App {
     /// Новая страница проявляется поверх прежней или поверх интерфейса
     fn enter(&mut self, host: HWND) {
         if self.motion() {
-            set_alpha(host, 0);
+            self.alpha(host, 0);
             // Если прежняя ещё сменялась, она замирает как есть: новая закроет её целиком
             self.fade = Some(Fade::new(host, true, 0.0));
         } else {
@@ -2212,7 +2622,7 @@ impl App {
     fn finish_fade(&mut self) {
         let Some(f) = self.fade.take() else { return };
         if f.enter {
-            set_alpha(f.host, 255);
+            self.alpha(f.host, 255);
         }
         // Проявившаяся страница уже сама прежняя: ждёт следующую
         if !f.enter || self.cover.as_ref().is_none_or(|c| c.host != f.host) {
@@ -2221,6 +2631,7 @@ impl App {
         if let Some(c) = self.below.take() {
             self.discard(c);
         }
+        self.solid();
     }
 
     /// Доводит начатую смену страниц до конца сразу
@@ -2239,7 +2650,7 @@ impl App {
         }
         match &self.fade {
             Some(f) if f.over() => self.finish_fade(),
-            Some(f) => set_alpha(f.host, level(f.now())),
+            Some(f) => self.alpha(f.host, level(f.now())),
             None => {}
         }
         self.roll_tools();
@@ -2428,9 +2839,9 @@ impl App {
     fn cut(&self) {
         let y = self.page_top();
         let size = self.window.inner_size();
-        let (w, ph) = (size.width as i32, (size.height as i32 - y).max(1));
-        let shown = self.active.and_then(|id| self.tab(id)).and_then(|t| t.host);
-        let hosts: Vec<HWND> = shown.into_iter().chain([&self.cover, &self.below].into_iter().flatten().map(|c| c.host)).collect();
+        let w = size.width as i32;
+        let shown = [self.active, self.beside].into_iter().flatten().filter_map(|id| self.tab(id)?.host);
+        let hosts: Vec<HWND> = shown.chain([&self.cover, &self.below].into_iter().flatten().flat_map(|c| [Some(c.host), c.mate.map(|m| m.0)]).flatten()).collect();
         let radius = self.scale(DROP_RADIUS);
         let holes: Vec<(&str, [i32; 4])> = self.holes.iter()
             .filter(|_| !self.fullscreen)
@@ -2440,9 +2851,14 @@ impl App {
         for &host in &hosts {
             unsafe {
                 let region = (!holes.is_empty()).then(|| {
-                    let page = CreateRectRgn(0, 0, w, ph);
+                    // Страница может стоять не у края окна, если рядом с ней вторая
+                    let mut at = RECT::default();
+                    let _ = GetWindowRect(host, &mut at);
+                    let mut from = POINT { x: at.left, y: at.top };
+                    let _ = ScreenToClient(hwnd(&self.window), &mut from);
+                    let page = CreateRectRgn(0, 0, w, size.height as i32);
                     let out = |l, t, r, b| {
-                        let part = CreateRectRgn(l, t - y, r, b - y);
+                        let part = CreateRectRgn(l - from.x, t - from.y, r - from.x, b - from.y);
                         CombineRgn(Some(page), Some(page), Some(part), RGN_DIFF);
                         let _ = DeleteObject(part.into());
                     };
@@ -2477,7 +2893,8 @@ impl App {
 
     /// Где начинается страница: под полосой вкладок и закладками
     fn page_top(&self) -> i32 {
-        if self.fullscreen { 0 } else { self.scale(if self.bar() { TOP + BAR } else { TOP }) }
+        let mark = if self.beside.is_some() { MARK } else { 0.0 };
+        if self.fullscreen { 0 } else { self.scale(if self.bar() { TOP + BAR } else { TOP } + mark) }
     }
 
     /// Убирает с экрана прежнюю страницу
@@ -2490,17 +2907,18 @@ impl App {
     fn discard(&mut self, c: Cover) {
         self.fade.take_if(|f| f.host == c.host);
         unsafe {
-            if let Some(id) = c.tab {
+            for (host, id) in c.tab.map(|id| (c.host, id)).into_iter().chain(c.mate) {
                 // Обычный вид возвращаем уже спрятанной
-                let _ = ShowWindow(c.host, SW_HIDE);
-                set_alpha(c.host, 255);
+                let _ = ShowWindow(host, SW_HIDE);
+                set_alpha(host, 255);
                 if let Some(t) = self.tab_mut(id) {
                     t.seen = Instant::now();
                     for v in t.views() {
                         let _ = v.ctl.SetIsVisible(false);
                     }
                 }
-            } else {
+            }
+            if c.tab.is_none() {
                 if let Some(t) = &c.tools {
                     t.shut();
                 }
@@ -2561,11 +2979,27 @@ impl App {
 
     /// Окно закрывается после анимации; повторная просьба закрывает его сразу
     fn begin_quit(&mut self, sure: bool) {
+        if self.quitting.is_some() {
+            return;
+        }
+        if !std::mem::take(&mut self.drafts_ok) && !sure && self.leaving.is_none() && self.shell_ctl.is_some() {
+            let pages = || self.tabs.iter().filter(|t| !t.inner() && !t.blank());
+            if let Some(id) = pages().find(|t| t.asleep && t.draft).map(|t| t.id) {
+                self.unfold();
+                return self.ask_draft(id, true);
+            }
+            let wait: Vec<u64> = pages().filter(|t| !t.asleep).filter_map(|t| {
+                webview::draft(&t.view.as_ref()?.web, t.id, &self.bus);
+                Some(t.id)
+            }).collect();
+            if !wait.is_empty() {
+                self.quitting = Some((wait, Instant::now() + DRAFT_WAIT));
+                return;
+            }
+        }
         let unfinished = self.downs.active();
         if unfinished > 0 && !sure && self.shell_ctl.is_some() {
-            if self.window.is_minimized() {
-                self.window.set_minimized(false);
-            }
+            self.unfold();
             self.set_fullscreen(false);
             self.focus_shell();
             self.post(json!({"t": "stay", "n": unfinished}));
@@ -2586,10 +3020,26 @@ impl App {
         self.leaving = Some(Instant::now() + LEAVE);
     }
 
+    /// Вопрос из свёрнутого окна никто не увидит
+    fn unfold(&self) {
+        if self.window.is_minimized() {
+            self.window.set_minimized(false);
+        }
+    }
+
     fn close_now(&mut self, id: u64) {
-        if self.active == Some(id) || [&self.cover, &self.below].into_iter().flatten().any(|c| c.tab == Some(id)) {
+        if self.active == Some(id) || self.beside == Some(id) || [&self.cover, &self.below].into_iter().flatten().any(|c| c.tab == Some(id)) {
             self.finish_fade();
         }
+        for c in [&mut self.cover, &mut self.below].into_iter().flatten() {
+            c.mate.take_if(|m| m.1 == id);
+        }
+        // Страница рядом остаётся на экране, если она там уже была
+        let near = self.beside.filter(|_| self.active == Some(id));
+        self.stay = near.filter(|_| self.reveal.is_none() || !self.joint);
+        let side = self.beside == Some(id) && self.reveal.is_none();
+        self.beside.take_if(|b| *b == id);
+        self.pairs.retain(|p| !p.has(id));
         if self.closing.is_some_and(|(c, _)| c == id) {
             self.closing = None;
         }
@@ -2600,6 +3050,9 @@ impl App {
         // Без ответа страница не даст себя закрыть
         self.asks.retain(|a| a.tab != id);
         self.offers.retain(|o| o.tab != id);
+        self.checks.retain(|c| c.0 != id);
+        self.drafts.retain(|d| d.1 != id);
+        self.floating.take_if(|f| *f == id);
         let t = self.tabs.remove(i);
         let t_back = t.opener.filter(|_| t.back);
         self.ads.forget(t.id);
@@ -2615,8 +3068,14 @@ impl App {
         }
         let covering = self.cover.as_ref().is_some_and(|c| c.tab == Some(id));
         if let Some(host) = t.host {
-            let closed = Cover { host, tab: None, was: id, view: t.view, tools: t.tools };
-            if covering {
+            let closed = Cover { host, tab: None, was: id, view: t.view, tools: t.tools, mate: None };
+            if side {
+                self.settle();
+                self.uncover();
+                self.cover = Some(closed);
+                self.layout();
+                self.melt();
+            } else if covering {
                 // Ещё видна, пока рисуется новая страница: уничтожим, когда та встанет на место
                 self.cover = Some(closed);
             } else if on_screen {
@@ -2643,7 +3102,7 @@ impl App {
         if self.active == Some(id) {
             self.active = None;
             let back = t_back.filter(|o| self.tab(*o).is_some());
-            match back.or(self.tabs.get(i).or(self.tabs.last()).map(|t| t.id)) {
+            match near.or(back).or(self.tabs.get(i).or(self.tabs.last()).map(|t| t.id)) {
                 Some(next) => self.activate(next),
                 None => {
                     self.leave_cover();
@@ -2684,16 +3143,23 @@ impl App {
         if let Some(v) = &self.shell_ctl {
             let _ = unsafe { v.ctl.SetBounds(RECT { left: 0, top: 0, right: w, bottom: h }) };
         }
-        let shown = self.active.and_then(|id| self.tab(id)).and_then(|t| Some((t, t.host?)));
-        let Some((t, host)) = shown else { return };
         // Страница занимает всё до самых краёв окна: размер меняют за невидимую рамку Windows снаружи
         let y = self.page_top();
         let ph = (h - y).max(1);
+        let shown: Vec<_> = self.places(w).into_iter().filter_map(|(id, x, pw)| self.tab(id).and_then(|t| Some((t, t.host?, x, pw.max(1))))).collect();
+        if !shown.iter().any(|s| Some(s.0.id) == self.active) {
+            return;
+        }
         unsafe {
-            let aside = if self.reveal.is_some() { -4 * w } else { 0 };
-            let _ = SetWindowPos(host, Some(HWND_TOP), aside, y, w, ph, SWP_NOACTIVATE);
+            for &(t, host, x, pw) in &shown {
+                // Страница за краем окна дорисовывает первый кадр
+                let waits = self.reveal.is_some() && (Some(t.id) == self.active || self.joint);
+                let _ = SetWindowPos(host, Some(HWND_TOP), if waits { -4 * w } else { x }, y, pw, ph, SWP_NOACTIVATE);
+            }
             self.cut();
-            self.place_tools(t, w, ph);
+            for &(t, _, _, pw) in &shown {
+                self.place_tools(t, pw, ph);
+            }
             if let Some(b) = &self.bubble {
                 let _ = SetWindowPos(b.host, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
             }
@@ -2702,8 +3168,8 @@ impl App {
 
     fn moved(&self) {
         // Без этого выпадающие списки страниц появляются на старом месте
-        let page = self.active.and_then(|id| self.tab(id)).and_then(|t| t.view.as_ref());
-        for v in [page, self.tools().and_then(|t| t.view.as_ref()), self.shell_ctl.as_ref(), self.bubble.as_ref().and_then(|b| b.view.as_ref())].into_iter().flatten() {
+        let [page, beside] = [self.active, self.beside].map(|id| self.tab(id?)?.view.as_ref());
+        for v in [page, beside, self.tools().and_then(|t| t.view.as_ref()), self.shell_ctl.as_ref(), self.bubble.as_ref().and_then(|b| b.view.as_ref())].into_iter().flatten() {
             let _ = unsafe { v.ctl.NotifyParentWindowPositionChanged() };
         }
     }
@@ -3034,13 +3500,13 @@ impl App {
             return self.ungrab();
         }
         let Some((id, web)) = self.active.and_then(|id| self.tab(id)).filter(|t| !t.inner() && !t.blank()).and_then(|t| Some((t.id, t.view.as_ref()?.web.clone()))) else {
-            return self.notice("Открой сайт и обведи текст на нём");
+            return self.notice("Открой сайт и обведи на нём нужное место");
         };
         self.grabs += 1;
         self.grab = Some((id, self.grabs));
         webview::grab(&web, id, self.grabs, color, &self.bus);
         self.focus();
-        self.notice("Обведи текст рамкой, и он скопируется. Передумаешь — Esc");
+        self.notice("Обведи место рамкой: текст скопируется, картинку можно будет сохранить. Передумаешь — Esc");
         self.push = true;
     }
 
@@ -3087,6 +3553,15 @@ impl App {
     }
 
     // ---- видео поверх окон
+
+    /// Видео из окошка возвращается на открытую вкладку
+    fn float_back(&mut self, id: u64) {
+        if self.floating.take_if(|f| *f == id).is_some()
+            && let Some(v) = self.tab(id).and_then(|t| t.view.as_ref())
+        {
+            webview::float(&v.web, id, "back", &self.bus);
+        }
+    }
 
     fn float_video(&self) {
         let Some(web) = self.active_web() else { return };
@@ -3524,7 +3999,7 @@ impl App {
     fn tabs_json(&self) -> Vec<Value> {
         self.tabs
             .iter()
-            .map(|t| json!({"id": t.id, "url": t.url, "title": t.title, "icon": t.icon, "loading": t.loading, "waiting": t.waiting, "blank": t.blank(), "inner": t.inner(), "closing": self.closing.is_some_and(|(id, _)| id == t.id), "private": t.private, "pinned": t.pinned, "muted": t.muted, "sound": t.sounds(), "played": t.played && t.view.is_some() && !t.asleep, "loud": t.loud, "asks": self.asks.iter().any(|a| a.tab == t.id), "asleep": !t.inner() && (t.asleep || t.host.is_none())}))
+            .map(|t| json!({"id": t.id, "url": t.url, "title": t.title, "icon": t.icon, "loading": t.loading, "waiting": t.waiting, "blank": t.blank(), "inner": t.inner(), "closing": self.closing.is_some_and(|(id, _)| id == t.id), "private": t.private, "pinned": t.pinned, "muted": t.muted, "sound": t.sounds(), "played": t.played && t.view.is_some() && !t.asleep, "loud": t.loud, "asks": self.asks.iter().any(|a| a.tab == t.id) || self.drafts.iter().any(|d| d.1 == t.id), "asleep": !t.inner() && (t.asleep || t.host.is_none())}))
             .collect()
     }
 
@@ -3569,18 +4044,22 @@ impl App {
             "n": self.active.map_or(0, |id| self.ads.blocked(id)), "here": here, "free": self.ads.free(),
             "ready": self.ads.ready(), "busy": self.ads.busy.get(), "failed": self.ads.failed.get(), "age": self.ads.updated().map(|a| a.as_secs() / 3600),
         });
-        let ask = self.asks.iter().find(|a| Some(a.tab) == self.active).map(|a| {
+        let draft = self.drafts.iter().find(|d| Some(d.1) == self.active).and_then(|d| {
+            Some(json!({"n": d.0, "kind": "draft", "from": input::host(&self.tab(d.1)?.url), "open": d.2}))
+        });
+        let ask = draft.or_else(|| self.asks.iter().find(|a| Some(a.tab) == self.active).map(|a| {
             let mut v = a.json();
             v["many"] = (a.chatter() && self.tab(a.tab).is_some_and(|t| t.talks > 2)).into();
             v
-        }).or_else(|| {
+        })).or_else(|| {
             let o = self.offers.iter().find(|o| Some(o.tab) == self.active)?;
             Some(json!({"n": o.n, "kind": "save", "from": o.typed.site, "text": o.typed.user, "known": o.known}))
         });
         let zoom = self.active.and_then(|id| self.tab(id)).and_then(|t| t.view.as_ref()).map_or(100, |v| (factor(v) * 100.0).round() as i32);
         let fresh = json!({"on": update::source().is_some(), "ready": self.fresh.as_ref().map(|r| &r.version), "busy": self.looking.is_some(), "say": self.looked});
+        let pairs: Vec<Value> = self.pairs.iter().map(|p| json!([p.left, p.right, p.part])).collect();
         self.post(json!({
-            "grab": self.grab.is_some(), "ask": ask, "zoom": zoom, "rights": self.rights, "home": self.home, "fresh": fresh, "ads": ads, "t": "state", "solid": self.solid, "dark": self.dark_on(), "lit": lit, "bright": self.lit, "otp": self.otp.names(), "passes": self.passes.names(), "pass_never": self.passes.never, "otp_lock": self.otp.lock, "otp_saved": self.otp.saved, "shop": shop, "tabs": self.tabs_json(), "active": self.active, "back": back, "forward": forward,
+            "pairs": pairs, "beside": self.beside.filter(|_| !self.fullscreen), "grab": self.grab.is_some(), "ask": ask, "zoom": zoom, "rights": self.rights, "home": self.home, "fresh": fresh, "ads": ads, "t": "state", "solid": self.solid, "dark": self.dark_on(), "lit": lit, "bright": self.lit, "otp": self.otp.names(), "passes": self.passes.names(), "pass_never": self.passes.never, "otp_lock": self.otp.lock, "otp_saved": self.otp.saved, "shop": shop, "tabs": self.tabs_json(), "active": self.active, "back": back, "forward": forward,
             "maximized": self.window.is_maximized(), "top": top, "tiles": if start { self.tiles() } else { vec![] }, "closed": closed, "bar": self.bar(), "reopen": !self.closed.is_empty(), "starred": starred,
             "settings": self.settings.json(), "extensions": self.extensions_json, "downloads": downloads, "version": env!("CARGO_PKG_VERSION"),
         }));
@@ -3599,10 +4078,10 @@ impl App {
             return;
         }
         self.checked = Instant::now();
-        let active = self.active;
+        let (active, beside) = (self.active, self.beside);
         for t in &mut self.tabs {
             let Some(v) = &t.view else { continue };
-            if Some(t.id) == active || t.tools.is_some() || t.asleep || t.loading || self.asks.iter().any(|a| a.tab == t.id) || self.downs.holds(t.id) || t.seen.elapsed() < after {
+            if Some(t.id) == active || Some(t.id) == beside || t.tools.is_some() || t.asleep || t.loading || self.asks.iter().any(|a| a.tab == t.id) || self.floating == Some(t.id) || self.downs.holds(t.id) || t.seen.elapsed() < after {
                 continue;
             }
             // Вкладку со звуком не усыпляем
@@ -3628,6 +4107,9 @@ impl App {
             .map(|t| SavedTab { url: t.url.clone(), title: t.title.clone(), icon: t.icon.clone(), pinned: t.pinned })
             .collect();
         let _ = self.store.save_session(&tabs, active);
+        let at = |id: u64| self.tabs.iter().filter(|t| !t.inner() && !t.private).position(|t| t.id == id);
+        let pairs: Vec<Value> = self.pairs.iter().filter_map(|p| Some(json!([at(p.left)?, at(p.right)?, p.part]))).collect();
+        let _ = self.store.set("pairs", &Value::from(pairs).to_string());
         // Закрытые вкладки — тоже история: без неё не храним
         let keep = if self.settings.on("history") { self.closed.len().saturating_sub(10) } else { self.closed.len() };
         let closed: Vec<Value> = self.closed[keep..].iter().map(|t| json!({"url": t.url, "title": t.title, "icon": t.icon})).collect();

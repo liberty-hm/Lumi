@@ -221,3 +221,35 @@ function hangWall(s: Settings) {
   else sheet.classList.remove("off");
   wall.classList.remove("off");
 }
+
+// ---- фон под музыку
+
+// Каждое пятно слушает свою часть звука: от низких к высоким
+const beatParts = [[0, 3], [3, 6], [6, 9], [0, 12]], beats = [0, 0, 0, 0];
+let beatOn = false, beatLast = 0;
+
+/** Звук есть, и фон на виду: пятна начинают мягко дышать */
+function wallHears() {
+  if (beatOn || !shared?.settings.beat || !moving() || pageKey === "site" || $("wall").childElementCount < 4 || shared.settings.wallpaper === "none") return;
+  beatOn = true;
+  beatLast = 0;
+  requestAnimationFrame(beatWall);
+}
+
+/** Размер пятна идёт за звуком медленно, без толчков; когда звук стих, всё само возвращается на место */
+function beatWall(now: number) {
+  const dt = Math.min(.05, beatLast ? (now - beatLast) / 1000 : .016), spotsNow = document.querySelectorAll<HTMLElement>("#wall > i");
+  beatLast = now;
+  const live = shared!.settings.beat && moving() && pageKey !== "site" && now - heardAt < 250;
+  let most = 0;
+  beats.forEach((was, i) => {
+    const [a, b] = beatParts[i], want = live ? heard.slice(a, b).reduce((s, v) => s + v, 0) / (b - a) : 0;
+    beats[i] = was + (want - was) * (1 - Math.exp(-dt * (want > was ? 4.5 : 1.8)));
+    most = Math.max(most, beats[i]);
+    if (spotsNow[i]) spotsNow[i].style.transform = `scale(${(1 + beats[i] * .2).toFixed(4)})`;
+  });
+  if (live || most > .004) { requestAnimationFrame(beatWall); return; }
+  beats.fill(0);
+  for (const e of spotsNow) e.style.transform = "";
+  beatOn = false;
+}

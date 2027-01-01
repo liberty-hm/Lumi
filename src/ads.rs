@@ -35,17 +35,30 @@ const PAGE_JS: &str = include_str!("../ui/ads.js");
 /// Заглушки и скрипты uBlock Origin (GPL-3.0), собраны `tools/ublock.mjs`
 const STUBS: &str = include_str!("../vendor/ublock.json");
 /// Имя файла, адрес и можно ли списку звать скрипты с полным доступом к странице: это позволено только самому uBlock
-const LISTS: [(&str, &str, bool); 6] = [
+const LISTS: [(&str, &str, bool); 8] = [
     ("easylist", "https://easylist.to/easylist/easylist.txt", false),
     ("easyprivacy", "https://easylist.to/easylist/easyprivacy.txt", false),
     ("ruadlist", "https://easylist-downloads.adblockplus.org/ruadlist.txt", false),
     ("ublock", "https://ublockorigin.github.io/uAssets/filters/filters.min.txt", true),
     ("ublock-quick", "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt", true),
     ("ublock-unbreak", "https://ublockorigin.github.io/uAssets/filters/unbreak.txt", true),
+    ("cookies", "https://ublockorigin.github.io/uAssets/thirdparties/easylist-cookies.txt", false),
+    ("cookies-ublock", "https://ublockorigin.github.io/uAssets/filters/annoyances-cookies.txt", false),
 ];
 const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 /// Меняется вместе с движком и заглушками: старый готовый файл тогда собирается заново
 const CACHE: &str = "engine-0.14.0-1.bin";
+/// Такой же, но вместе с правилами против окон про cookies
+const CACHE_CALM: &str = "engine-0.14.0-1-cookies.bin";
+
+fn cache(cookies: bool) -> &'static str {
+    if cookies { CACHE_CALM } else { CACHE }
+}
+
+/// Списки, которые сейчас нужны
+fn lists(cookies: bool) -> impl Iterator<Item = &'static (&'static str, &'static str, bool)> {
+    LISTS.iter().filter(move |l| cookies || !l.0.starts_with("cookies"))
+}
 
 enum Loaded {
     /// Из готового файла или собран заново
@@ -100,6 +113,10 @@ pub struct Ads {
     dir: PathBuf,
     engine: RefCell<Option<Engine>>,
     on: Cell<bool>,
+    /// Прятать ли окна про cookies
+    cookies: Cell<bool>,
+    /// Их включили или выключили, пока списки были заняты: движок пора собрать заново
+    again: Cell<bool>,
     /// Сайты, где реклама разрешена, и такие же только для инкогнито
     free: RefCell<[Vec<String>; 2]>,
     pages: RefCell<HashMap<u64, Rc<Page>>>,
@@ -144,6 +161,24 @@ fn sift(list: &str) -> String {
     out
 }
 
+/// Окна про cookies мы прячем, но ни на что за человека не соглашаемся: скрипты, которые нажимают кнопки
+/// или записывают ответ сайту, остаются, только если этот ответ — отказ
+fn refusing(list: &str) -> String {
+    const NO: [&str; 22] = [
+        "0", "false", "no", "n", "off", "reject", "rejected", "deny", "denied", "decline", "declined", "disabled", "disagree", "disallow", "essential", "necessary", "required", "hide", "hidden", "close", "closed", "dismissed",
+    ];
+    let keep = |line: &&str| {
+        let Some((_, call)) = line.split_once("+js(") else { return true };
+        let args: Vec<&str> = call.trim_end_matches(')').split(',').map(str::trim).collect();
+        let name = args[0].trim_end_matches(".js");
+        if name.starts_with("trusted-") {
+            return false;
+        }
+        !(name.contains("cookie") || name.contains("storage")) || args.get(2).is_some_and(|v| NO.contains(&v.trim_matches(['"', '\'']).to_lowercase().as_str()))
+    };
+    list.lines().filter(keep).fold(String::with_capacity(list.len()), |out, l| out + l + "\n")
+}
+
 fn file(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.txt"))
 }
@@ -153,23 +188,26 @@ fn equip(engine: &mut Engine) {
 }
 
 /// Собирает движок из скачанных списков; `None`, если списков ещё нет
-fn build(dir: &Path) -> Option<Engine> {
+fn build(dir: &Path, cookies: bool) -> Option<Engine> {
     let mut set = FilterSet::new(false);
     let mut any = false;
-    for (name, _, trusted) in LISTS {
+    for &(name, _, trusted) in lists(cookies) {
         let Ok(list) = std::fs::read_to_string(file(dir, name)) else { continue };
         let permissions = PermissionMask::from_bits(u8::from(trusted));
-        set.add_filter_list(sift(&list), ParseOptions { permissions, ..ParseOptions::default() });
+        let list = if name.starts_with("cookies") { refusing(&sift(&list)) } else { sift(&list) };
+        set.add_filter_list(list, ParseOptions { permissions, ..ParseOptions::default() });
         any = true;
     }
     let mut engine = any.then(|| Engine::new_with_filter_set(set))?;
-    let _ = std::fs::write(dir.join(CACHE), engine.serialize());
+    if std::fs::write(dir.join(cache(cookies)), engine.serialize()).is_ok() {
+        let _ = std::fs::remove_file(dir.join(cache(!cookies)));
+    }
     equip(&mut engine);
     Some(engine)
 }
 
-fn cached(dir: &Path) -> Option<Engine> {
-    let data = std::fs::read(dir.join(CACHE)).ok()?;
+fn cached(dir: &Path, cookies: bool) -> Option<Engine> {
+    let data = std::fs::read(dir.join(cache(cookies))).ok()?;
     let mut engine = Engine::default();
     engine.deserialize(&data).ok()?;
     equip(&mut engine);
@@ -181,9 +219,9 @@ fn age(path: &Path) -> Option<Duration> {
 }
 
 /// Скачивает устаревшие списки; `true` в ответе — что-то изменилось, число — сколько не скачалось
-fn refresh(dir: &Path, all: bool) -> (bool, usize) {
+fn refresh(dir: &Path, all: bool, cookies: bool) -> (bool, usize) {
     let _ = std::fs::create_dir_all(dir);
-    let stale = LISTS.iter().filter(|(name, ..)| all || age(&file(dir, name)).is_none_or(|a| a > FRESH));
+    let stale = lists(cookies).filter(|(name, ..)| all || age(&file(dir, name)).is_none_or(|a| a > FRESH));
     let work: Vec<_> = stale.map(|&(name, url, _)| {
         let to = file(dir, name);
         std::thread::spawn(move || {
@@ -200,12 +238,14 @@ fn refresh(dir: &Path, all: bool) -> (bool, usize) {
 // ---- состояние
 
 impl Ads {
-    pub fn new(dir: PathBuf, bus: &Bus, on: bool, free: Vec<String>, net: bool) -> Rc<Self> {
+    pub fn new(dir: PathBuf, bus: &Bus, on: bool, cookies: bool, free: Vec<String>, net: bool) -> Rc<Self> {
         let (tx, rx) = channel();
         let ads = Rc::new(Self {
             dir,
             engine: RefCell::default(),
             on: Cell::new(on),
+            cookies: Cell::new(cookies),
+            again: Cell::new(false),
             free: RefCell::new([free, vec![]]),
             pages: RefCell::default(),
             key: format!("{:x}", RandomState::new().hash_one(0)),
@@ -225,18 +265,27 @@ impl Ads {
     fn load(&self, bus: &Bus, net: bool) {
         self.busy.set(true);
         self.tried.set(Some(Instant::now()));
-        let (dir, tx, wake) = (self.dir.clone(), self.tx.clone(), bus.waker());
+        let (dir, tx, wake, cookies) = (self.dir.clone(), self.tx.clone(), bus.waker(), self.cookies.get());
         std::thread::spawn(move || {
             let say = |m| {
                 let _ = tx.send(m);
                 let _ = wake.send_event(());
             };
-            let ready = cached(&dir).or_else(|| build(&dir));
-            if let Some(e) = ready {
+            // Готовый, но собранный без окон про cookies или с ними, выручит, пока собирается нужный
+            let other = if let Some(e) = cached(&dir, cookies) {
+                say(Loaded::Engine(Box::new(e)));
+                false
+            } else {
+                if let Some(e) = cached(&dir, !cookies) {
+                    say(Loaded::Engine(Box::new(e)));
+                }
+                true
+            };
+            if other && let Some(e) = build(&dir, cookies) {
                 say(Loaded::Engine(Box::new(e)));
             }
-            let (new, lost) = if net { refresh(&dir, false) } else { (false, 0) };
-            if new && let Some(e) = build(&dir) {
+            let (new, lost) = if net { refresh(&dir, false, cookies) } else { (false, 0) };
+            if new && let Some(e) = build(&dir, cookies) {
                 say(Loaded::Engine(Box::new(e)));
             }
             say(Loaded::Done(lost));
@@ -249,10 +298,10 @@ impl Ads {
             return;
         }
         self.tried.set(Some(Instant::now()));
-        let (dir, tx, wake) = (self.dir.clone(), self.tx.clone(), bus.waker());
+        let (dir, tx, wake, cookies) = (self.dir.clone(), self.tx.clone(), bus.waker(), self.cookies.get());
         std::thread::spawn(move || {
-            let (new, lost) = refresh(&dir, all);
-            if new && let Some(e) = build(&dir) {
+            let (new, lost) = refresh(&dir, all, cookies);
+            if new && let Some(e) = build(&dir, cookies) {
                 let _ = tx.send(Loaded::Engine(Box::new(e)));
             }
             let _ = tx.send(Loaded::Done(lost));
@@ -267,7 +316,7 @@ impl Ads {
 
     /// Когда обновлялся самый старый список
     pub fn updated(&self) -> Option<Duration> {
-        LISTS.iter().map(|(name, ..)| age(&file(&self.dir, name))).try_fold(Duration::ZERO, |max, a| a.map(|a| max.max(a)))
+        lists(self.cookies.get()).map(|(name, ..)| age(&file(&self.dir, name))).try_fold(Duration::ZERO, |max, a| a.map(|a| max.max(a)))
     }
 
     fn take(&self, m: Loaded) {
@@ -293,7 +342,7 @@ impl Ads {
 
     /// Перед первой страницей ждём готовый движок, иначе реклама на ней успеет загрузиться. Обычно это миг
     pub fn wait(&self) {
-        while self.on.get() && self.busy.get() && self.engine.borrow().is_none() && self.dir.join(CACHE).exists() {
+        while self.on.get() && self.busy.get() && self.engine.borrow().is_none() && [false, true].iter().any(|c| self.dir.join(cache(*c)).exists()) {
             match self.rx.recv_timeout(Duration::from_millis(1500)) {
                 Ok(m) => self.take(m),
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return,
@@ -314,6 +363,20 @@ impl Ads {
         } else if !on {
             // Движок занимает десятки мегабайт
             *self.engine.borrow_mut() = None;
+        }
+    }
+
+    /// Включает или выключает правила против окон про cookies; прежний движок работает, пока не готов новый
+    pub fn calm(&self, on: bool, bus: &Bus, net: bool) {
+        if self.cookies.replace(on) != on && self.on.get() {
+            if self.busy.get() { self.again.set(true) } else { self.load(bus, net) }
+        }
+    }
+
+    /// Пора ли собрать движок заново: выбор поменяли, пока шла прошлая сборка
+    pub fn redo(&self, bus: &Bus, net: bool) {
+        if self.on.get() && !self.busy.get() && self.again.take() {
+            self.load(bus, net);
         }
     }
 
@@ -720,6 +783,13 @@ mod tests {
         for part in ["function setConstant", "function trustedSetConstant", "function jsonPrune", "function safeSelf"] {
             assert!(page.injected_script.contains(part), "{part}");
         }
+    }
+
+    #[test]
+    fn cookies_are_never_accepted() {
+        let list = "##.cookie-bar\na.example##+js(set-cookie, consent, reject)\nb.example##+js(set-cookie, consent, accept)\nc.example##+js(trusted-click-element, .accept)\nd.example##+js(set-local-storage-item, ok, true)\ne.example##+js(set, popup, false)\nf.example##+js(set-cookie, seen)\n";
+        let kept: String = refusing(list).lines().map(|l| &l[..1]).collect();
+        assert_eq!(kept, "#ae");
     }
 
     #[test]

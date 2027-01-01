@@ -9,7 +9,7 @@ pub struct Settings(Map<String, Value>);
 
 fn defaults() -> Map<String, Value> {
     let v = json!({
-        "theme": "violet", "accent": "", "glass": 88, "wallpaper": "doodles", "wall": 80, "bar": true, "motion": true, "sites": true, "pages": "auto", "ads": true,
+        "theme": "violet", "accent": "", "glass": 88, "wallpaper": "doodles", "wall": 80, "bar": true, "motion": true, "sites": true, "pages": "auto", "ads": true, "cookies": true, "float": true, "beat": true, "tunes": {},
         "dark": "off", "dark_bright": 100, "dark_contrast": 100, "dark_sepia": 0,
         "engine": "google", "restore": true, "history": true, "sleep": 5, "tracking": "balanced", "update": true, "passwords": true, "translate": "ru",
     });
@@ -17,14 +17,31 @@ fn defaults() -> Map<String, Value> {
     m
 }
 
+fn color(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Тонкая настройка одной темы (ui/tune.ts)
+fn tuned(t: &Value) -> bool {
+    t.as_object().is_some_and(|m| m.iter().all(|(k, v)| {
+        let within = |a: i64, b: i64| v.as_i64().is_some_and(|n| (a..=b).contains(&n));
+        match k.as_str() {
+            "hue" => within(0, 359),
+            "sat" | "deep" => within(-100, 100),
+            "glow" | "ink" => within(0, 100),
+            "two" => v.as_str().is_some_and(color),
+            _ => false,
+        }
+    }))
+}
+
 fn valid(key: &str, v: &Value) -> bool {
     let one_of = |list: &[&str]| v.as_str().is_some_and(|s| list.contains(&s));
     let within = |a: u64, b: u64| v.as_u64().is_some_and(|n| (a..=b).contains(&n));
     match key {
         "theme" => one_of(&DARK) || one_of(&LIGHT),
-        "accent" => v.as_str().is_some_and(|s| {
-            s.is_empty() || (s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit()))
-        }),
+        "accent" => v.as_str().is_some_and(|s| s.is_empty() || color(s)),
+        "tunes" => v.as_object().is_some_and(|m| m.iter().all(|(id, t)| (DARK.contains(&id.as_str()) || LIGHT.contains(&id.as_str())) && tuned(t))),
         "glass" => within(60, 100),
         "wallpaper" => one_of(&["doodles", "cats", "space", "garden", "waves", "peaks", "shapes", "glow", "none"]),
         "wall" => within(20, 100),
@@ -36,7 +53,7 @@ fn valid(key: &str, v: &Value) -> bool {
         "engine" => crate::input::ENGINES.iter().any(|(id, _)| Some(*id) == v.as_str()),
         "translate" => one_of(&["ru", "uk", "en"]),
         "tracking" => one_of(&["none", "basic", "balanced", "strict"]),
-        "passwords" | "update" | "ads" | "bar" | "motion" | "sites" | "restore" | "history" => v.is_boolean(),
+        "passwords" | "update" | "ads" | "cookies" | "float" | "beat" | "bar" | "motion" | "sites" | "restore" | "history" => v.is_boolean(),
         _ => false,
     }
 }
@@ -89,6 +106,11 @@ mod tests {
         assert!(s.json().get("evil").is_none());
         assert_eq!(Settings::parse(Some("мусор")).num("glass"), 88);
         assert!(!Settings::parse(None).set("accent", json!("#я2345")));
+        let mut s = Settings::parse(None);
+        assert!(s.set("tunes", json!({"neon": {"hue": 200, "sat": -40, "two": "#aabbcc"}})) && s.set("tunes", json!({})));
+        for bad in [json!({"nope": {}}), json!({"neon": {"hue": 400}}), json!({"neon": {"two": "red;}"}}), json!({"neon": {"evil": 1}}), json!([])] {
+            assert!(!s.set("tunes", bad));
+        }
     }
 
     #[test]

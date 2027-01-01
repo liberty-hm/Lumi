@@ -528,6 +528,19 @@ fn verify(window: isize) -> Result<(), &'static str> {
 
 /// Кладёт текст в буфер обмена. Тайное — минуя журнал буфера и синхронизацию с другими устройствами
 pub fn copy(window: HWND, text: &str, secret: bool) -> bool {
+    let wide: Vec<u8> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    let hide = [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("CanIncludeInClipboardHistory"), w!("CanUploadToCloudClipboard")];
+    let hide = hide.iter().filter(|_| secret).map(|name| (unsafe { RegisterClipboardFormatW(*name) }, &[0u8; 4][..]));
+    fill(window, hide.chain([(13, &wide[..])]))
+}
+
+/// Картинка в двух видах: PNG берут мессенджеры и браузеры, точки без сжатия — все остальные
+pub fn copy_picture(window: HWND, png: &[u8], dib: &[u8]) -> bool {
+    !png.is_empty() && dib.len() > 40 && fill(window, [(unsafe { RegisterClipboardFormatW(w!("PNG")) }, png), (8, dib)].into_iter())
+}
+
+/// Кладёт данные в буфер; удачей считается последний формат, он главный
+fn fill<'a>(window: HWND, data: impl Iterator<Item = (u32, &'a [u8])>) -> bool {
     unsafe {
         // Буфер может на мгновение держать другая программа
         if !(0..10).any(|i| { if i > 0 { std::thread::sleep(Duration::from_millis(10)) } OpenClipboard(Some(window)).is_ok() }) {
@@ -542,12 +555,10 @@ pub fn copy(window: HWND, text: &str, secret: bool) -> bool {
             SetClipboardData(format, Some(HANDLE(m.0))).map(drop)
         };
         let _ = EmptyClipboard();
-        let hide = [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("CanIncludeInClipboardHistory"), w!("CanUploadToCloudClipboard")];
-        for name in hide.iter().filter(|_| secret) {
-            let _ = put(RegisterClipboardFormatW(*name), &0u32.to_le_bytes());
+        let mut ok = false;
+        for (format, d) in data {
+            ok = put(format, d).is_ok();
         }
-        let wide: Vec<u8> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
-        let ok = put(13, &wide).is_ok();
         let _ = CloseClipboard();
         ok
     }

@@ -1,6 +1,6 @@
 /** Оформление, меню и страницы самого браузера: настройки и история. */
 interface Settings {
-  theme: string; accent: string; glass: number; wallpaper: string; wall: number; motion: boolean; pages: string; engine: string; bar: boolean;
+  theme: string; accent: string; glass: number; wallpaper: string; wall: number; motion: boolean; pages: string; engine: string; bar: boolean; float: boolean; beat: boolean; tunes: Tunes; cookies: boolean;
   passwords: boolean; update: boolean; sites: boolean; restore: boolean; history: boolean; sleep: number; tracking: string;
   ads: boolean; dark: string; dark_bright: number; dark_contrast: number; dark_sepia: number;
 }
@@ -40,14 +40,15 @@ let section = "look", shown = "", drawn = "", asked = 0, visitsShown = false;
 
 const set = (key: keyof Settings, value: unknown) => send("set", { key, value });
 
-let wanted: Settings, waving = false;
+let wanted: Settings, waving = false, worn = "";
 
 /** Одевает окно. Новая тема или акцент проходят волной; live — сразу, пока ведут ползунок */
 function dress(s: Settings, live = false) {
   const root = document.documentElement;
   wanted = s;
   if (waving) return;
-  const recolor = root.dataset.theme !== s.theme || root.style.getPropertyValue("--accent") !== s.accent;
+  const look = JSON.stringify([s.theme, s.accent, s.tunes[s.theme]]), recolor = worn !== look;
+  worn = look;
   if (live || !recolor || !pageKey || !moving()) { wear(s); return; }
   waving = true;
   document.startViewTransition(() => { waving = false; wear(wanted); }).ready.catch(() => {});
@@ -57,15 +58,20 @@ function wear(s: Settings) {
   const root = document.documentElement;
   root.dataset.theme = s.theme;
   root.dataset.tone = toneOf(s.theme);
+  const tune = s.tunes[s.theme] ?? {};
+  paint(root, s.theme, tune);
   if (s.accent) {
     root.style.setProperty("--accent", s.accent);
-    root.style.setProperty("--accent2", s.accent);
+    root.style.setProperty("--accent2", tune.two ?? s.accent);
     // Пятна обоев тоже пойдут от своего цвета, а не от темы
-    for (const n of [1, 2, 3, 4]) root.style.setProperty(`--w${n}`, "initial");
+    for (const n of [1, 2, 3, 4]) root.style.setProperty(`--w${n}`, n === 2 && tune.two ? tune.two : "initial");
     // Подпись на акценте: тёмная на светлом цвете, белая на тёмном
     const [r, g, b] = [1, 3, 5].map((i) => parseInt(s.accent.slice(i, i + 2), 16));
-    root.style.setProperty("--on-accent", r * .299 + g * .587 + b * .114 > 150 ? "#14101f" : "#fff");
-  } else for (const p of ["--accent", "--accent2", "--on-accent", "--w1", "--w2", "--w3", "--w4"]) root.style.removeProperty(p);
+    root.style.setProperty("--on-accent", tune.two ? onBoth(s.accent, tune.two) : r * .299 + g * .587 + b * .114 > 150 ? "#14101f" : "#fff");
+  } else {
+    root.style.removeProperty("--accent");
+    if (tune.two) root.style.setProperty("--on-accent", onBoth(plainOf(s.theme)["--accent"], tune.two)); else root.style.removeProperty("--on-accent");
+  }
   // Где Windows не умеет размывать фон, окно непрозрачно
   root.style.setProperty("--glass", String(shared?.solid ? 1.04 : s.glass / 100));
   root.classList.toggle("still", !s.motion);
@@ -88,6 +94,7 @@ function markLook(s: Settings) {
   mark("#inner .theme", (e) => (e.dataset.wall ? e.dataset.wall === s.wallpaper : e.dataset.id === s.theme));
   mark("#menu .dot", (e) => e.dataset.theme === s.theme);
   mark("#inner .swatches button", (e) => (e as HTMLButtonElement).value === s.accent);
+  markTune(s);
   const own = document.querySelector<HTMLElement>("#inner .own"), hue = document.querySelector<HTMLInputElement>("#inner .hue input");
   if (own) own.dataset.theme = s.theme;
   if (hue && !hue.matches(":active")) {
@@ -440,9 +447,9 @@ const sections: [string, string, string, (s: Shared) => HTMLElement[]][] = [
     const glass = slider("Плотность стекла", 60, 100, 2, s.glass, (v) => dress({ ...shared!.settings, glass: v }, true), (v) => setHere("glass", v));
     const wall = slider("Яркость обоев", 20, 100, 5, s.wall, (v) => dress({ ...shared!.settings, wall: v }, true), (v) => setHere("wall", v));
     const bright = fold(line("Яркость обоев", "", wall), !["none", "glow"].includes(s.wallpaper));
+    const beat = fold(line("Фон под музыку", "Пока играет песня, цветные пятна мягко дышат вместе с ней", toggle("Фон под музыку", s.beat, (v) => setHere("beat", v))), s.wallpaper !== "none");
     const sites = fold(line("Анимация сайтов", "Содержимое сайтов появляется по очереди, пока страница открывается", toggle("Анимация сайтов", s.sites, (v) => setHere("sites", v))), s.motion);
-    return [el("h2", "", "Тёмные темы"), themePicks(themes.filter((t) => !t[2])), el("h2", "", "Светлые темы"), themePicks(themes.filter((t) => t[2]), 5), el("h2", "", "Обои"), wallPicks(bright.put), card(bright.f), el("h2", "", "Детали"), card(
-      ...accentLines(s),
+    return [el("h2", "", "Тёмные темы"), themePicks(themes.filter((t) => !t[2])), el("h2", "", "Светлые темы"), themePicks(themes.filter((t) => t[2]), 5), el("h2", "", "Свои цвета"), card(...accentLines(s), ...tuner(s)), el("h2", "", "Обои"), wallPicks((on) => { bright.put(on); beat.put(shared!.settings.wallpaper !== "none"); }), card(bright.f, beat.f), el("h2", "", "Детали"), card(
       ...(shared!.solid ? [] : [line("Плотность стекла", "Левее — сильнее просвечивает рабочий стол", glass)]),
       line("Анимация", "Вкладки, меню и страницы браузера", toggle("Анимация", s.motion, (v) => { setHere("motion", v); dress(shared!.settings, true); sites.put(v); })),
       sites.f,
@@ -471,13 +478,14 @@ const sections: [string, string, string, (s: Shared) => HTMLElement[]][] = [
     return [
       card(
         line("Блокировать рекламу", "Баннеры, ролики, рекламные окна и слежка. Открытые страницы изменятся после обновления", toggle("Блокировать рекламу", g.settings.ads, (v) => set("ads", v))),
+        line("Убирать окна про cookies", "Просто прячет их. Lumi ничего не принимает за тебя", toggle("Убирать окна про cookies", g.settings.cookies, (v) => setHere("cookies", v))),
         line("Списки рекламы", s.failed && !s.busy ? `${age}. В последний раз скачалось не всё` : `${age}. Обновляются сами раз в сутки`, b),
       ),
       el("h2", "", "Разрешена на сайтах"),
       s.free.length
         ? card(...s.free.map((h) => line(h, "", button("Убрать", () => send("ads_site", { text: h, on: false })))))
         : card(el("div", "empty", "Если сайт сломался или его хочется поддержать, открой его и щёлкни по щиту вверху")),
-      card(el("div", "empty", "Списки: EasyList, EasyPrivacy, RU AdList и uBlock Origin. Движок — adblock-rust из браузера Brave.")),
+      card(el("div", "empty", "Списки: EasyList, EasyPrivacy, EasyList Cookie, RU AdList и uBlock Origin. Движок — adblock-rust из браузера Brave.")),
     ];
   }],
   ["pass", "lock", "Пароли", passSettings],
@@ -486,6 +494,7 @@ const sections: [string, string, string, (s: Shared) => HTMLElement[]][] = [
     line("Браузер по умолчанию", g.home ? "Ссылки из программ открывает Lumi" : "Чтобы ссылки из программ открывались здесь. Windows попросит подтвердить выбор", ...(g.home ? [svgSpan("check")] : [button("Выбрать Lumi", () => send("home"), "main")])),
     line("Поиск", "Куда уходят запросы из адресной строки", choice("engine", engines)),
     line("Открывать прошлые вкладки", "При запуске вернуть всё, что было открыто", toggle("Открывать прошлые вкладки", g.settings.restore, (v) => setHere("restore", v))),
+    line("Видео в окошке", "Переключился на другую вкладку — видео играет дальше в углу экрана", toggle("Видео в окошке", g.settings.float, (v) => setHere("float", v))),
     line("Панель закладок", "Полоска под вкладками; появляется с первой закладкой", toggle("Панель закладок", g.settings.bar, (v) => setHere("bar", v))),
     line("Усыплять фоновые вкладки", "Освобождает память; вкладки со звуком не трогает", choice("sleep", [[5, "5 мин"], [15, "15 мин"], [60, "Час"], [0, "Никогда"]])),
     line("Папка загрузок", g.downloads, button("Изменить", () => send("downloads_dir"))),
@@ -535,7 +544,7 @@ const sections: [string, string, string, (s: Shared) => HTMLElement[]][] = [
 ];
 
 /** Всё, от чего зависит вид страницы настроек; тему и цвет отмечает markLook без перерисовки */
-const settingsKey = () => JSON.stringify([section, { ...shared!.settings, theme: 0, accent: 0 }, shared!.extensions, shared!.downloads, shared!.bright, { ...shared!.ads, n: 0, here: false }, shared!.otp, shared!.otp_lock, shared!.otp_saved, shared!.passes, shared!.pass_never, shared!.rights, shared!.home, shared!.fresh]);
+const settingsKey = () => JSON.stringify([section, { ...shared!.settings, theme: 0, accent: 0, tunes: 0 }, shared!.extensions, shared!.downloads, shared!.bright, { ...shared!.ads, n: 0, here: false }, shared!.otp, shared!.otp_lock, shared!.otp_saved, shared!.passes, shared!.pass_never, shared!.rights, shared!.home, shared!.fresh]);
 
 function drawSettings() {
   if (!shared) return;

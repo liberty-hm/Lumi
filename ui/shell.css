@@ -295,3 +295,19 @@ body { grid-template-columns: minmax(0, 1fr);
 #talk .hush input:checked { background: var(--accent); border-color: transparent; }
 /* Вкладка в фоне ждёт ответа */
 .tab.asks:not(.on) .icon { animation: breathe .8s ease-in-out infinite alternate; }
+
+/* Две страницы рядом (pair.ts): страница лежит поверх окна, видны только зазор и полоска над ней */
+.tab.mate { background: var(--lift); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
+#split { position: fixed; z-index: 5; bottom: 0; width: 8px; cursor: ew-resize; touch-action: none; display: grid; place-items: center; outline: 0; }
+#split i { width: 4px; height: 44px; border-radius: 2px; background: var(--lift2); transition: height var(--spring), background .2s; }
+#split:hover i, #split.held i, #split:focus-visible i { height: 84px; background: var(--grad); }
+#here { position: fixed; z-index: 5; height: 2px; border-radius: 1px; background: var(--grad); transform-origin: left; transition: left .32s var(--ease), width .32s var(--ease); pointer-events: none; }
+#here.now, #split.held ~ #here { transition: none; }
+#split[hidden], #here[hidden], .side-drop[hidden] { display: none; }
+.side-drop { position: fixed; z-index: 7; display: grid; place-content: center; justify-items: center; gap: 12px; border-radius: 16px; border: 1px solid var(--popline); background: linear-gradient(var(--pop), var(--pop2)); color: var(--dim); transition: color .2s; }
+.side-drop::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--grad); opacity: 0; transition: opacity .2s; }
+.side-drop > * { position: relative; pointer-events: none; transition: transform var(--spring); }
+.side-drop svg { width: 30px; height: 30px; stroke-width: 1.1; }
+.side-drop.over { color: var(--ink); }
+.side-drop.over::before { opacity: .22; }
+.side-drop.over svg { transform: scale(1.18); }
