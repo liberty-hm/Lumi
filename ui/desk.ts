@@ -33,8 +33,23 @@ const tabOf = (id: number) => omni.tabs.find((t) => t.id === id);
 
 // ---- снимки
 
+/** Уменьшенные снимки готовим заранее: раскрывать большие во время движения долго */
+const small = new Map<number, { of: Blob; shot: Blob }>();
+async function shrink(id: number, of: Blob) {
+  if (shots.get(id) !== of) return;
+  try {
+    const pic = await createImageBitmap(of, { resizeWidth: 960, resizeQuality: "medium" }), c = new OffscreenCanvas(pic.width, pic.height);
+    c.getContext("bitmaprenderer")!.transferFromImageBitmap(pic);
+    const shot = await c.convertToBlob({ type: "image/jpeg", quality: .85 });
+    if (shots.get(id) === of) small.set(id, { of, shot });
+  } catch { /* раскроем большой */ }
+}
 function gotCard(m: { id: number; data: string }) {
-  if (m.data) shots.set(m.id, new Blob([Uint8Array.from(atob(m.data.split(",")[1]), (c) => c.charCodeAt(0))], { type: "image/jpeg" }));
+  if (m.data) {
+    const shot = new Blob([Uint8Array.from(atob(m.data.split(",")[1]), (c) => c.charCodeAt(0))], { type: "image/jpeg" });
+    shots.set(m.id, shot);
+    setTimeout(() => void shrink(m.id, shot), 900);
+  }
   if (awaited.delete(m.id) && !awaited.size && deskIs === "wait") void openDesk();
 }
 /** Снимок нужной ширины; полный размер нужен только тем, кто сейчас на экране */
@@ -42,7 +57,7 @@ async function develop(box: HTMLElement, id: number, full: boolean) {
   const shot = shots.get(id);
   if (!shot) return;
   try {
-    const pic = await createImageBitmap(shot, full ? {} : { resizeWidth: 960, resizeQuality: "medium" }), c = document.createElement("canvas");
+    const less = small.get(id), pic = await (full ? createImageBitmap(shot) : less?.of === shot ? createImageBitmap(less.shot) : createImageBitmap(shot, { resizeWidth: 960, resizeQuality: "medium" })), c = document.createElement("canvas");
     [c.width, c.height] = [pic.width, pic.height];
     c.getContext("bitmaprenderer")!.transferFromImageBitmap(pic);
     box.append(c);
@@ -51,6 +66,25 @@ async function develop(box: HTMLElement, id: number, full: boolean) {
 }
 
 // ---- карточки
+
+/** Размытый край рисуем один раз картинкой: в увеличенном столе тени CSS были бы размером с экран, и движок рисовал бы их заново на ходу */
+const EDGE_OUT = 130;
+function halo(kind: string, list: [color: string, blur: number, spread: number, down: number, alpha: number][]): HTMLCanvasElement {
+  const k = .5, w = CARD_W, h = cardH(), c = el("canvas", kind) as unknown as HTMLCanvasElement, o = new OffscreenCanvas(Math.round((w + EDGE_OUT * 2) * k), Math.round((h + EDGE_OUT * 2) * k)), g = o.getContext("2d")!;
+  for (const [color, blur, spread, down, alpha] of list) {
+    g.globalAlpha = alpha;
+    g.shadowColor = color; g.shadowBlur = blur * k; g.shadowOffsetX = 4000; g.shadowOffsetY = down * k;
+    g.fillStyle = "#000";
+    g.beginPath(); g.roundRect((EDGE_OUT - spread) * k - 4000, (EDGE_OUT - spread) * k, (w + spread * 2) * k, (h + spread * 2) * k, (10 + spread) * k); g.fill();
+  }
+  // Под самой карточкой пусто, как у обычной тени
+  g.globalAlpha = 1; g.shadowColor = "transparent"; g.globalCompositeOperation = "destination-out";
+  g.beginPath(); g.roundRect((EDGE_OUT + 1) * k, (EDGE_OUT + 1) * k, (w - 2) * k, (h - 2) * k, 10 * k); g.fill();
+  [c.width, c.height] = [o.width, o.height];
+  c.getContext("bitmaprenderer")!.transferFromImageBitmap(o.transferToImageBitmap());
+  return c;
+}
+const shade = () => halo("shade", [["#000", 30, 0, 10, .38], ["#000", 6, 0, 2, .3]]);
 
 const pairCards = (): { ids: number[]; part: number }[] => {
   const seen = new Set<number>(), list: { ids: number[]; part: number }[] = [];
@@ -85,7 +119,12 @@ function tuneCard(c: Card) {
     }
   }
   c.e.classList.toggle("loud", !!sounds);
-  if (sounds) c.e.style.setProperty("--song", sounds);
+  const was = c.e.querySelector<HTMLCanvasElement>(".glow");
+  if (sounds && was?.dataset.song !== sounds) {
+    const glow = halo("glow", [[sounds, 30, 4, 0, 1], [sounds, 110, 26, 0, .55]]);
+    glow.dataset.song = sounds;
+    if (was) was.replaceWith(glow); else c.e.prepend(glow);
+  }
 }
 let beatNow = 0;
 /** Свет вокруг играющих карточек идёт за звуком */
@@ -93,7 +132,7 @@ function deskHears(bands: number[]) {
   if (deskIs !== "on" || !moving()) return;
   const want = bands.slice(0, 5).reduce((s, v) => s + v, 0) / 5;
   beatNow += (want - beatNow) * (want > beatNow ? .35 : .12);
-  plane.style.setProperty("--beat", beatNow.toFixed(3));
+  for (const c of cards) if (c.e.classList.contains("loud")) c.e.querySelector<HTMLElement>(".glow")?.style.setProperty("--beat", beatNow.toFixed(3));
 }
 
 function nameCard(c: Card) {
@@ -126,7 +165,7 @@ function makeCard(ids: number[], part: number, full: boolean): { card: Card; rea
   x.title = "Закрыть вкладку";
   x.setAttribute("aria-label", x.title);
   x.append(svg("stop"));
-  e.append(el("div", "glow"), pic, cap, x);
+  e.append(shade(), pic, cap, x);
   const card: Card = { key: ids[0], ids, part, e, x: 0, y: 0, turn: ((ids[0] * 37) % 7 - 3) * .5 };
   x.onclick = (ev) => { ev.stopPropagation(); ids.forEach((id) => send("close", { id })); };
   e.oncontextmenu = (ev) => tabMenu(e, halfAt(card, ev));
@@ -367,30 +406,94 @@ function gotDesk(m: { go: string; ids?: number[] }) {
   deskLate = window.setTimeout(() => { if (deskIs === "wait") void openDesk(); }, awaited.size ? 450 : 0);
 }
 
-async function openDesk() {
-  clearTimeout(deskLate);
-  awaited.clear();
-  deskIs = "ready";
-  const here = omni.active?.id ?? 0, waits: Promise<unknown>[] = [];
+/** Карточки всех вкладок на своих местах; открытая — с большим снимком */
+function spread(here: number, waits: Promise<unknown>[]): Card | undefined {
   plane.replaceChildren();
   cards = pairCards().map(({ ids, part }) => {
     const full = ids.includes(here), { card, ready } = makeCard(ids, part, full);
     if (full) waits.push(ready);
     return card;
   });
-  const first = cards.find((c) => c.ids.includes(here));
   topCard = 1;
   layCards();
   plus.e.getAnimations().forEach((a) => a.cancel());
-  plane.append(...cards.map((c) => c.e), plus.e);
-  query = ""; found = [];
-  hunt.classList.add("off");
   plus.e.classList.remove("dim");
+  plane.append(...cards.map((c) => c.e), plus.e);
   desk.style.top = `${room().y}px`;
-  await Promise.all(waits);
+  return cards.find((c) => c.ids.includes(here));
+}
+/** Открытая карточка встаёт ровно под страницу */
+function tuck(first?: Card) {
   if (first) { look(camOn(first)); first.e.style.zIndex = String(++topCard); first.e.classList.add("full"); } else look(camAll());
   desk.hidden = false;
   desk.classList.add("now");
+}
+/** Взгляд отъезжает от открытой карточки ко всему столу */
+function pullBack(first: Card | undefined, from: Cam, to: Cam) {
+  if (first) first.e.classList.remove("full");
+  if (!moving()) return;
+  ride(plane, [{ transform: camCss(from) }, { transform: camCss(to) }], 540);
+  if (first) {
+    ride(first.e, [{ rotate: "0deg" }, { rotate: `${first.turn}deg` }], 540);
+    ride(first.e.querySelector(".pic")!, [{ borderRadius: "0px", ...(first.e.querySelector(".bare") ? { opacity: 0 } : {}) }, {}], 540);
+  }
+  cascade(cards.map((c) => c.e.querySelector(".cap")!), [{ opacity: 0 }, {}], 260, 20, 300);
+}
+
+/** Первое движение после запуска дёргалось: видеокарта готовила всё новое прямо на ходу.
+ *  Поэтому один раз проезжаем стол заранее, пока его целиком закрывает открытая страница */
+let practised = false, practiceSoon = 0, practiceEnd: (() => void) | null = null;
+const covered = () => { const t = omni.active; return deskIs === "off" && !!t && sited(t) && !t.loading && !t.asleep && !pairOf(t.id) && $("menu").hidden && !document.hidden; };
+function practise() {
+  practiceSoon = 0;
+  if (practised || !covered()) return;
+  practised = true;
+  const waits: Promise<unknown>[] = [], first = spread(omni.active!.id, waits);
+  let over = false, sea: HTMLElement | null = null;
+  const end = practiceEnd = () => {
+    if (over) return;
+    over = true;
+    practiceEnd = null;
+    if (sea) soundOn(sea, false);
+    desk.inert = false;
+    document.body.classList.remove("practise");
+    if (deskIs === "off" || deskIs === "wait") { desk.hidden = true; cards = []; plane.replaceChildren(); }
+  };
+  if (!first) { end(); return; }
+  desk.inert = true;
+  first.e.prepend(halo("glow", [["#888", 30, 4, 0, 1]]));
+  first.e.classList.add("loud");
+  sea = el("div", "sea");
+  first.e.querySelector(".half")!.append(sea);
+  soundOn(sea, true);
+  void Promise.all(waits).then(() => {
+    if (over) return;
+    if (!covered()) { end(); return; }
+    tuck(first);
+    soon(() => {
+      if (over) return;
+      document.body.classList.add("practise");
+      desk.classList.remove("now");
+      const from = cam, to = camAll();
+      plane.style.transform = camCss(to);
+      pullBack(first, from, to);
+      setTimeout(end, 1000);
+    });
+  });
+}
+
+async function openDesk() {
+  practiceEnd?.();
+  practised = true;
+  clearTimeout(deskLate);
+  awaited.clear();
+  deskIs = "ready";
+  const here = omni.active?.id ?? 0, waits: Promise<unknown>[] = [];
+  const first = spread(here, waits);
+  query = ""; found = [];
+  hunt.classList.add("off");
+  await Promise.all(waits);
+  tuck(first);
   const p = panel();
   if (p && moving()) leaveGhost(p, "under", parts);
   // Страницу уводим, только когда снимок под ней уже на экране
@@ -399,6 +502,8 @@ async function openDesk() {
 
 /** Ядро убрало страницу: отъезжаем от её снимка */
 function deskState(s: State) {
+  if (practiceEnd && !covered()) practiceEnd();
+  if (!practised && moving() && !practiceSoon && covered()) practiceSoon = window.setTimeout(practise, 1500);
   if (deskIs === "ready" && s.desk) {
     deskIs = "on";
     desk.classList.remove("now");
@@ -408,15 +513,7 @@ function deskState(s: State) {
     home = goal = camAll();
     look(goal);
     if (moving()) ride($("wall"), [{ transform: "none" }, { transform: wallCss(goal) }], 540);
-    if (first) first.e.classList.remove("full");
-    if (moving()) {
-      ride(plane, [{ transform: camCss(from) }, { transform: camCss(goal) }], 540);
-      if (first) {
-        ride(first.e, [{ rotate: "0deg" }, { rotate: `${first.turn}deg` }], 540);
-        ride(first.e.querySelector(".pic")!, [{ borderRadius: "0px", ...(first.e.querySelector(".bare") ? { opacity: 0 } : {}) }, {}], 540);
-      }
-      cascade(cards.map((c) => c.e.querySelector(".cap")!), [{ opacity: 0 }, {}], 260, 20, 300);
-    }
+    pullBack(first, from, goal);
     return;
   }
   if (deskIs !== "on") return;
@@ -484,7 +581,7 @@ function deskGone() {
   if (desk.hidden || deskIs === "wait" || deskIs === "ready") return;
   deskIs = "off";
   sinkWall();
-  const end = () => { desk.hidden = true; cards = []; plane.replaceChildren(); for (const id of [...shots.keys()]) if (!tabOf(id)) { shots.delete(id); laid.delete(id); } };
+  const end = () => { desk.hidden = true; cards = []; plane.replaceChildren(); for (const id of [...shots.keys()]) if (!tabOf(id)) { shots.delete(id); small.delete(id); laid.delete(id); } };
   const p = panel();
   document.body.classList.remove("desk");
   if (p && moving()) {

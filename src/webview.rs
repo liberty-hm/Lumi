@@ -7,10 +7,11 @@ use tao::event_loop::EventLoopProxy;
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
     Win32::{
-        Foundation::HWND,
+        Foundation::{HWND, LPARAM, RECT},
         System::Com::{IStream, STREAM_SEEK_SET},
         UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT},
         UI::Shell::SHCreateMemStream,
+        UI::WindowsAndMessaging::{EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible, WS_EX_TOPMOST},
     },
     core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, Result},
 };
@@ -103,6 +104,8 @@ pub enum Ev {
     Translate(u64, String),
     /// Видео вкладки ушло в окошко (`on`) или его там больше нет; `tab` — просили вернуться на вкладку
     Floated(u64, String),
+    /// Что с окошком поверх остальных: "on", "left" (закрылось), "tab" (видео играет дальше), "off"
+    Pip(u64, String),
     /// Есть ли на вкладке недописанный текст
     Draft(u64, bool),
     /// Выделено для копирования: вкладка, какой это был раз и текст; `None` — выделить здесь нельзя
@@ -367,6 +370,14 @@ fn setup_page(c: &ICoreWebView2Controller, id: u64, private: bool, ads: &Rc<Ads>
         c.add_ZoomFactorChanged(&ZoomFactorChangedEventHandler::create(Box::new(move |_, _| { b.send(Ev::Zoom(id)); Ok(()) })), &mut tok)?;
         w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(format!("if (window === top) {}()", play_js())), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
         w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script(include_str!("../ui/draft.js"))), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
+        w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script(include_str!("../ui/pipsay.js"))), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
+        let b = bus.clone();
+        w.cast::<ICoreWebView2_4>()?.add_FrameCreated(&FrameCreatedEventHandler::create(Box::new(move |_, a| {
+            if let Some(f) = a.and_then(|a| a.Frame().ok()) {
+                let _ = frame_says(&f, id, &b);
+            }
+            Ok(())
+        })), &mut tok)?;
         w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(STORE_JS), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
 
         w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(format!("if (window === top && window.chrome?.webview) ({})(chrome.webview.postMessage.bind(chrome.webview))", script(include_str!("../ui/pass.js")).trim())), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
@@ -421,6 +432,7 @@ fn setup_page(c: &ICoreWebView2Controller, id: u64, private: bool, ads: &Rc<Ads>
                 // Сообщение может прислать и сам сайт; оно лишь ускоряет показ его же вкладки или открывает меню с вопросом
                 let from = a.as_ref().map(|a| text(|p| a.Source(p))).unwrap_or_default();
                 match a.map(|a| text(|p| a.TryGetWebMessageAsString(p))).as_deref() {
+                    Some(m) if m.starts_with("violet:pip:") => b.send(Ev::Pip(id, m["violet:pip:".len()..].to_owned())),
                     Some("violet:painted") => b.send(Ev::Painted(id)),
                     Some("violet:install") => b.send(Ev::Store(id, true)),
                     Some("violet:uninstall") => b.send(Ev::Store(id, false)),
@@ -581,7 +593,59 @@ pub fn play(web: &ICoreWebView2, id: u64, what: &str, value: f64, bus: &Bus) {
     let _ = unsafe { web.ExecuteScript(&HSTRING::from(js), &done) };
 }
 
-/// Видео уходит в окошко ("go"), возвращается ("back") или ждём, пока окошко закроют ("wait")
+/// Слушает встроенные рамки страницы: их сообщения приходят отдельно
+fn frame_says(f: &ICoreWebView2Frame, id: u64, bus: &Bus) -> Result<()> {
+    let mut tok = 0i64;
+    let b = bus.clone();
+    unsafe {
+        f.cast::<ICoreWebView2Frame2>()?.add_WebMessageReceived(&FrameWebMessageReceivedEventHandler::create(Box::new(move |_, a| {
+            if let Some(m) = a.map(|a| text(|p| a.TryGetWebMessageAsString(p))).as_deref().and_then(|m| m.strip_prefix("violet:pip:")) {
+                b.send(Ev::Pip(id, m.to_owned()));
+            }
+            Ok(())
+        })), &mut tok)?;
+        // Рамки внутри рамок умеет замечать только новый движок
+        if let Ok(f) = f.cast::<ICoreWebView2Frame7>() {
+            let b = bus.clone();
+            f.add_FrameCreated(&FrameChildFrameCreatedEventHandler::create(Box::new(move |_, a| {
+                if let Some(f) = a.and_then(|a| a.Frame().ok()) {
+                    let _ = frame_says(&f, id, &b);
+                }
+                Ok(())
+            })), &mut tok)?;
+        }
+    }
+    Ok(())
+}
+
+/// Где на экране окошко с видео, которое держит движок
+pub fn pip_place(web: &ICoreWebView2) -> Option<RECT> {
+    struct Look(u32, Option<RECT>);
+    extern "system" fn each(h: HWND, l: LPARAM) -> windows::core::BOOL {
+        let look = unsafe { &mut *(l.0 as *mut Look) };
+        unsafe {
+            let (mut pid, mut r, mut name) = (0u32, RECT::default(), [0u16; 32]);
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid == look.0 && IsWindowVisible(h).as_bool() && GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0 {
+                let n = GetClassNameW(h, &mut name) as usize;
+                // Подсказки и списки движка тоже поверх всего, но окошко с видео крупнее и с заголовком
+                if String::from_utf16_lossy(&name[..n]) == "Chrome_WidgetWin_1" && GetWindowTextLengthW(h) > 0 && GetWindowRect(h, &mut r).is_ok() {
+                    look.1 = Some(r);
+                    return false.into();
+                }
+            }
+        }
+        true.into()
+    }
+    let mut look = Look(0, None);
+    unsafe {
+        web.BrowserProcessId(&mut look.0).ok()?;
+        let _ = EnumWindows(Some(each), LPARAM(&raw mut look as isize));
+    }
+    look.1
+}
+
+/// Видео уходит в окошко ("go") или возвращается ("back")
 pub fn float(web: &ICoreWebView2, id: u64, ask: &'static str, bus: &Bus) {
     let bus = bus.clone();
     let js = format!("({})({})", script(include_str!("../ui/floatin.js")).trim(), serde_json::json!(ask));

@@ -424,6 +424,12 @@ struct App {
     drafts_ok: bool,
     /// Вкладка, чьё видео сейчас в окошке
     floating: Option<u64>,
+    /// Чьё видео сейчас в окошке, кто бы его ни открыл; где окошко стоит и когда это проверить снова
+    pip: Option<(u64, Option<RECT>, Instant)>,
+    /// Окошко закрылось под мышью: `true` — на кнопке возврата, `false` — на крестике
+    pip_hit: Option<bool>,
+    /// Видео вернули мы сами: это не просьба открыть вкладку
+    pip_ours: Option<Instant>,
     /// Слушает музыку для волны на вкладке, только пока она видна
     ear: Option<sound::Ear>,
     /// Обложки, которые ещё скачиваются
@@ -709,6 +715,9 @@ pub fn run(dir: PathBuf) -> ! {
         drafts: vec![],
         drafts_ok: false,
         floating: None,
+        pip: None,
+        pip_hit: None,
+        pip_ours: None,
         arts: vec![],
         ear: None,
         engine: 0,
@@ -898,6 +907,7 @@ pub fn run(dir: PathBuf) -> ! {
                 .chain(app.tabs.iter().filter_map(|t| t.tools.as_ref()?.force))
                 .chain(app.tasks_at)
                 .chain(app.snap_at)
+                .chain(app.pip.map(|p| p.2))
                 .chain((app.fade.is_some() || app.fly.is_some() || app.tools().is_some_and(|t| t.roll.is_some()) || app.rolling || app.holes.iter().any(Hole::moving)).then(|| Instant::now() + Duration::from_millis(8)))
                 .min();
             *flow = ControlFlow::WaitUntil(leaving.map_or(wait, |at| at.min(wait)));
@@ -1103,17 +1113,10 @@ impl App {
                     if self.active == Some(id) {
                         // Вернулись раньше, чем видео успело уйти
                         self.float_back(id);
-                    } else if let Some(v) = self.tab(id).and_then(|t| t.view.as_ref()) {
-                        webview::float(&v.web, id, "wait", &self.bus);
-                    }
-                } else if self.floating.take_if(|f| *f == id).is_some() && now == "tab" {
-                    self.activate(id);
-                    self.unfold();
-                    if !in_background() {
-                        self.window.set_focus();
                     }
                 }
             }
+            Ev::Pip(id, now) => self.pip_says(id, &now),
             // Щёлкнули по странице, которая стоит рядом
             Ev::Focused(id) => {
                 if self.beside == Some(id) {
@@ -2916,6 +2919,16 @@ impl App {
             self.desk_out = false;
             self.post(json!({"t": "desk_gone"}));
         }
+        if let Some((id, place, at)) = self.pip.filter(|p| p.2 <= Instant::now()) {
+            // Последнее известное место оставляем: окошко может закрыться как раз сейчас
+            match self.tab(id).map(|t| t.view.as_ref().and_then(|v| webview::pip_place(&v.web))) {
+                Some(now) => {
+                    let place = now.or(place);
+                    self.pip = Some((id, place, at.max(Instant::now()) + Duration::from_millis(if place.is_some() { 500 } else { 100 })));
+                }
+                None => self.pip = None,
+            }
+        }
         if self.snap_at.is_some_and(|at| at <= Instant::now()) {
             self.snap();
         }
@@ -3854,11 +3867,44 @@ impl App {
     // ---- видео поверх окон
 
     /// Видео из окошка возвращается на открытую вкладку
+    fn pip_says(&mut self, id: u64, now: &str) {
+        if now == "on" {
+            (self.pip_hit, self.pip_ours) = (None, None);
+            self.pip = Some((id, None, Instant::now() + Duration::from_millis(50)));
+            return;
+        }
+        // Окошко уже заняло видео другой вкладки
+        let Some((_, place, _)) = self.pip.filter(|p| p.0 == id) else { return };
+        if now == "left" {
+            let (mut at, edge) = (POINT::default(), |v| self.scale(v));
+            self.pip_hit = place.filter(|_| unsafe { GetCursorPos(&mut at) }.is_ok()).and_then(|r| {
+                let (x, y) = (r.right - at.x, at.y - r.top);
+                // Справа вверху окошка: крестик, левее него «вернуться на вкладку»
+                if !(0..edge(44.0)).contains(&y) { None } else if (0..edge(35.0)).contains(&x) { Some(false) } else if (edge(35.0)..edge(64.0)).contains(&x) { Some(true) } else { None }
+            });
+            return;
+        }
+        self.pip = None;
+        self.floating.take_if(|f| *f == id);
+        let ours = self.pip_ours.take().is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+        // Место окошка известно, только если оно и правда было: одним сообщением сайт вкладку не откроет
+        if !ours && place.is_some() && self.pip_hit.take().unwrap_or(now == "tab") {
+            if self.active != Some(id) || self.desk {
+                self.activate(id);
+            }
+            self.unfold();
+            if !in_background() {
+                self.window.set_focus();
+            }
+        }
+    }
+
     fn float_back(&mut self, id: u64) {
         if self.floating.take_if(|f| *f == id).is_some()
             && let Some(v) = self.tab(id).and_then(|t| t.view.as_ref())
         {
             webview::float(&v.web, id, "back", &self.bus);
+            self.pip_ours = Some(Instant::now());
         }
     }
 

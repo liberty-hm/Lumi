@@ -216,7 +216,7 @@ body { grid-template-columns: minmax(0, 1fr);
 [data-tone=light] .icon img { filter: drop-shadow(0 0 1px rgb(30 20 70 / .75)); }
 
 /* Обои (wallpaper.ts) */
-#wall { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; transition: filter .4s; }
+#wall { position: fixed; inset: 0; z-index: -1; will-change: transform; overflow: hidden; pointer-events: none; transition: filter .4s; }
 /* За текстом настроек и истории рисунок бледнее */
 /* В инкогнито обои теряют цвет: режим видно сразу */
 .private #wall { filter: grayscale(.9) brightness(.6); }
@@ -325,21 +325,26 @@ body { grid-template-columns: minmax(0, 1fr);
 #desk[hidden] { display: none; }
 body.desk #start, body.desk #inner, body.desk #split, body.desk #here { visibility: hidden; }
 body.desk #wall { filter: none; }
+/* Просвет под строкой поиска здесь не нужен, а таять каждый кадр на всё окно дорого */
 body.desk #wall > div { --hush: 1; }
+body:is(.desk, .practise) #wall > div { mask-image: none; transition: none; }
+/* Незаметный сдвиг: движок готовит обои к движению */
+body.practise #wall { transform: scale(1.0003); }
 #desk .field { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
 .photo { position: absolute; cursor: pointer; outline: 0; transition: scale .25s var(--ease), transform .2s var(--ease), opacity .25s; }
 .photo .pic { position: absolute; inset: 0; overflow: hidden; border-radius: 10px; }
-.photo::before { content: ""; position: absolute; inset: 0; border-radius: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / .38), 0 2px 6px rgb(0 0 0 / .3); transition: box-shadow .25s; }
+/* Тень и свет нарисованы картинкой, см. halo в desk.ts */
+.photo .shade, .photo .glow { inset: -130px; width: calc(100% + 260px); height: calc(100% + 260px); pointer-events: none; }
+.photo .shade { transition: opacity .3s, scale .25s, translate .25s; }
 .photo:hover { scale: 1.03; }
 .photo.held { scale: 1.06; cursor: grabbing; transition: scale .25s var(--ease), transform .1s linear; }
-.photo.held::before { box-shadow: 0 26px 60px rgb(0 0 0 / .5); }
+.photo.held .shade { scale: 1.06; translate: 0 16px; }
 .photo::after { content: ""; position: absolute; inset: -1px; border-radius: 11px; border: 1px solid var(--popline); pointer-events: none; transition: inset .2s var(--ease), border-color .2s, border-width .2s; }
 .photo:focus-visible::after, .photo.under::after, .photo.chosen::after { inset: -5px; border: 3px solid var(--accent); border-radius: 15px; }
 .photo.full { scale: none; transition: transform .2s var(--ease); }
 #desk.now .photo.full { rotate: 0deg !important; }
 .photo.full .pic { border-radius: 0; }
-.photo::before { transition: opacity .3s, box-shadow .25s; }
-.photo.full::before, .photo.full::after, #desk.now .photo::before, #desk.now .cap { opacity: 0; }
+.photo.full .shade, .photo.full::after, #desk.now .photo .shade, #desk.now .cap { opacity: 0; }
 .photo .half { position: absolute; inset: 0; overflow: hidden; display: grid; place-items: center; background: linear-gradient(var(--pop), var(--pop2)); }
 .photo .half > .icon { width: 44px; height: 44px; font-size: 20px; border-radius: 12px; }
 .photo .half > .icon :is(img, svg) { width: 100%; height: 100%; }
@@ -352,15 +357,13 @@ body.desk #wall > div { --hush: 1; }
 .photo:hover .x, .photo .x:focus-visible { opacity: 1; }
 .photo .x:hover { transform: scale(1.1); }
 .photo.full .x { display: none; }
-body.desk #wall { will-change: transform; }
 .photo.dim { opacity: .16; scale: .9; }
 .photo.blank { display: grid; place-items: center; color: var(--dim); border-radius: 10px; background: var(--isl2); }
-.photo.blank::before { display: none; }
 .photo.blank::after { border: 2px dashed var(--popline); }
 .photo.blank:hover { color: var(--accent); }
 .photo.blank:hover::after { border-color: var(--accent); }
 .photo.blank svg { width: 44px; height: 44px; stroke-width: 1; }
-.photo .glow { position: absolute; inset: 0; border-radius: 10px; opacity: 0; transition: opacity .4s; box-shadow: 0 0 30px 4px var(--song, transparent), 0 0 110px 26px rgb(from var(--song, transparent) r g b / .55); }
+.photo .glow { opacity: 0; will-change: opacity; transition: opacity .4s; }
 .photo.loud .glow { opacity: calc(.22 + var(--beat, 0) * .95); transition: opacity .09s linear; }
 .photo.full .glow { opacity: 0; }
 .photo .sea { position: absolute; inset: auto 0 0; height: 46px; pointer-events: none; }
