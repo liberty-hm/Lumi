@@ -76,7 +76,7 @@ fn setup(c: &ICoreWebView2Controller, n: u64, bus: &Bus) -> Result<()> {
             &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let deferral = args.GetDeferral()?;
-                b.send(Ev::Popup { opener: 0, background: down_ctrl(), popup: crate::webview::Popup { args, deferral } });
+                b.send(Ev::Popup { opener: 0, background: down_ctrl(), asked: true, popup: crate::webview::Popup { args, deferral } });
                 Ok(())
             })),
             &mut tok,

@@ -65,6 +65,28 @@ async function develop(box: HTMLElement, id: number, full: boolean) {
   } catch { /* останется значок */ }
 }
 
+// ---- живые карточки: где звучит видео, там оно идёт и на столе
+
+let liveIds = "", liveSoon = 0;
+/** Кадры нужны, только когда стол открыт и уже никуда не едет */
+function deskLive() {
+  const ids = deskIs !== "on" || !moving() ? [] : cards.flatMap((c) => c.ids).filter((id) => { const t = tabOf(id); return t?.sound && sited(t); }).slice(0, 3), key = ids.join();
+  if (key !== liveIds) { liveIds = key; send("desk", { text: "live", list: ids }); }
+}
+const liveAfter = (ms: number) => { clearTimeout(liveSoon); liveSoon = window.setTimeout(deskLive, ms); };
+async function gotLive(m: { id: number; data: string; n: number }) {
+  // Около тридцати кадров в секунду (движок шлёт по два сразу): больше карточке не нужно
+  const from = performance.now(), half = deskIs === "on" ? plane.querySelector<HTMLElement>(`.half[data-id="${m.id}"]`) : null;
+  try {
+    if (!half) return;
+    const pic = await createImageBitmap(new Blob([Uint8Array.from(atob(m.data), (c) => c.charCodeAt(0))], { type: "image/jpeg" }));
+    let c = half.querySelector<HTMLCanvasElement>(":scope > canvas");
+    if (!c) { c = document.createElement("canvas"); half.querySelector(".icon")!.after(c); }
+    if (c.width !== pic.width || c.height !== pic.height) [c.width, c.height] = [pic.width, pic.height];
+    c.getContext("bitmaprenderer")!.transferFromImageBitmap(pic);
+  } catch { /* покажем следующий */ } finally { setTimeout(() => send("desk", { text: "seen", id: m.id, n: m.n }), Math.max(0, 60 - (performance.now() - from))); }
+}
+
 // ---- карточки
 
 /** Размытый край рисуем один раз картинкой: в увеличенном столе тени CSS были бы размером с экран, и движок рисовал бы их заново на ходу */
@@ -514,6 +536,8 @@ function deskState(s: State) {
     look(goal);
     if (moving()) ride($("wall"), [{ transform: "none" }, { transform: wallCss(goal) }], 540);
     pullBack(first, from, goal);
+    liveIds = "";
+    liveAfter(moving() ? 750 : 0);
     return;
   }
   if (deskIs !== "on") return;
@@ -535,6 +559,7 @@ function deskState(s: State) {
     if (moving()) cascade(fresh.map((c) => c.e), [{ scale: .85, opacity: 0 }, {}], 300);
   }
   cards.forEach(nameCard);
+  if (!plane.getAnimations().length) liveAfter(150);
   if (query) { found = found.filter((f) => cards.includes(f.c)); choose(0); }
 }
 

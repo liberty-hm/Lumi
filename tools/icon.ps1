@@ -1,11 +1,12 @@
-﻿# Делает из картинок PNG значок программы. Вторая, с рисунком покрупнее, идёт на размеры до 48:
-# .\tools\icon.ps1 design\icon.png design\icon-small.png
-param([Parameter(Mandatory)][string]$Png, [string]$Small = $Png)
+﻿# Делает из картинок PNG значок программы. Размеры до 48 нарисованы отдельно (tools\icon-small.py) и берутся из папки как есть:
+# .\tools\icon.ps1 design\icon.png design\small
+param([Parameter(Mandatory)][string]$Png, [Parameter(Mandatory)][string]$Small)
 Add-Type -AssemblyName System.Drawing
 $big = [Drawing.Image]::FromFile((Resolve-Path $Png).Path)
-$near = [Drawing.Image]::FromFile((Resolve-Path $Small).Path)
-$parts = foreach ($n in 16, 20, 24, 32, 40, 48, 64, 96, 128, 256) {
-    $src = if ($n -le 48) { $near } else { $big }
+$parts = foreach ($n in 16, 20, 24, 30, 32, 36, 40, 48, 64, 96, 128, 256) {
+    $ready = Join-Path $Small "$n.png"
+    if ($n -le 48) { [pscustomobject]@{ N = $n; Data = [IO.File]::ReadAllBytes((Resolve-Path $ready).Path) }; continue }
+    $src = $big
     $b = New-Object Drawing.Bitmap $n, $n
     $g = [Drawing.Graphics]::FromImage($b)
     $g.InterpolationMode = 'HighQualityBicubic'; $g.PixelOffsetMode = 'HighQuality'; $g.CompositingQuality = 'HighQuality'
@@ -17,7 +18,7 @@ $parts = foreach ($n in 16, 20, 24, 32, 40, 48, 64, 96, 128, 256) {
     [pscustomobject]@{ N = $n; Data = $m.ToArray() }
     $g.Dispose(); $b.Dispose()
 }
-$big.Dispose(); $near.Dispose()
+$big.Dispose()
 $o = New-Object IO.MemoryStream
 $w = New-Object IO.BinaryWriter $o
 $w.Write([uint16]0); $w.Write([uint16]1); $w.Write([uint16]$parts.Count)

@@ -379,6 +379,8 @@ host.addEventListener("message", (e: any) => {
   else if (m.t === "stay") stayMenu(m.n);
   else if (m.t === "bye") windowCloses();
   else if (m.t === "notice") notice(m.text);
+  else if (m.t === "stray") notice(`Остановил лишнюю вкладку${m.site ? `: ${m.site}` : ""}`, [m.open ? "Открыть" : "Разрешать", () => send("let_in", { id: m.n })], 6500);
+  else if (m.t === "live") gotLive(m);
   else if (m.t === "linked") linkCopied();
   else if (m.t === "otp") gotCodes(m);
   else if (m.t === "play") gotPlay(m);

@@ -261,7 +261,7 @@ fn setup(env: &ICoreWebView2Environment, c: &ICoreWebView2Controller, private: b
                     return args.SetHandled(true);
                 }
                 let deferral = args.GetDeferral()?;
-                b.send(Ev::Popup { opener: 0, background: down_ctrl(), popup: crate::webview::Popup { args, deferral } });
+                b.send(Ev::Popup { opener: 0, background: down_ctrl(), asked: true, popup: crate::webview::Popup { args, deferral } });
                 Ok(())
             })),
             &mut tok,

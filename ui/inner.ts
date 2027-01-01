@@ -1,6 +1,6 @@
 /** Оформление, меню и страницы самого браузера: настройки и история. */
 interface Settings {
-  theme: string; accent: string; glass: number; wallpaper: string; wall: number; motion: boolean; pages: string; engine: string; bar: boolean; float: boolean; beat: boolean; tunes: Tunes; cookies: boolean; skips: boolean;
+  theme: string; accent: string; glass: number; wallpaper: string; wall: number; motion: boolean; pages: string; engine: string; bar: boolean; float: boolean; beat: boolean; tunes: Tunes; cookies: boolean; guard: boolean; skips: boolean;
   passwords: boolean; update: boolean; sites: boolean; restore: boolean; history: boolean; sleep: number; tracking: string;
   ads: boolean; dark: string; dark_bright: number; dark_contrast: number; dark_sepia: number;
 }
@@ -489,6 +489,7 @@ const sections: [string, string, string, (s: Shared) => HTMLElement[]][] = [
     return [
       card(
         line("Блокировать рекламу", "Баннеры, ролики, рекламные окна и слежка. Открытые страницы изменятся после обновления", toggle("Блокировать рекламу", g.settings.ads, (v) => set("ads", v))),
+        line("Останавливать лишние вкладки", "Те, что сайт открывает сам или подсовывает вместо того, по чему ты щёлкнул. Нужную можно открыть из сообщения внизу", toggle("Останавливать лишние вкладки", g.settings.guard, (v) => setHere("guard", v))),
         line("Убирать окна про cookies", "Просто прячет их. Lumi ничего не принимает за тебя", toggle("Убирать окна про cookies", g.settings.cookies, (v) => setHere("cookies", v))),
         line("Пропускать рекламу в роликах", "Место на YouTube, где автор рассказывает о спонсоре, перемотается само. Метки ставят зрители, поэтому есть они не везде", toggle("Пропускать рекламу в роликах", g.settings.skips, (v) => setHere("skips", v))),
         line("Списки рекламы", s.failed && !s.busy ? `${age}. В последний раз скачалось не всё` : `${age}. Обновляются сами раз в сутки`, b),
@@ -658,7 +659,7 @@ function toastPlace() {
   if (!t.classList.contains("off")) hole("toast", { x: (innerWidth - r.w) / 2, y: innerHeight - 22 - r.h, ...r });
 }
 addEventListener("resize", toastPlace);
-function notice(text: string, act?: [string, () => void]) {
+function notice(text: string, act?: [string, () => void], stay = 4000) {
   $("toast").textContent = text;
   const hide = () => {
     clearTimeout(toastTimer);
@@ -669,7 +670,7 @@ function notice(text: string, act?: [string, () => void]) {
   if (act) $("toast").append(button(act[0], () => { act[1](); hide(); }));
   $("toast").classList.remove("off");
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(hide, 4000);
+  toastTimer = window.setTimeout(hide, stay);
   toastPlace();
   // История могла только что очиститься
   if (shown === "history") { shown = ""; drawHistory(); }

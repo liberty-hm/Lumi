@@ -719,6 +719,27 @@ fn drop_script(web: &ICoreWebView2, key: &str) {
     }
 }
 
+/// Один ли это сайт: поддомены считаются им же
+pub fn same_site(a: &str, b: &str) -> bool {
+    let (x, y) = (host(a), host(b));
+    // У цифровых адресов поддоменов нет
+    let number = |h: &str| h.starts_with('[') || h.parse::<std::net::IpAddr>().is_ok();
+    x == y || (!number(x) && !number(y) && Request::new(a, b, "document", "get").is_ok_and(|r| !r.is_third_party))
+}
+
+/// Куда сайты открывают окна по делу: вход, оплата, «поделиться»
+pub fn welcome(url: &str) -> bool {
+    const KNOWN: [&str; 32] = [
+        "google.com", "youtube.com", "apple.com", "microsoft.com", "microsoftonline.com", "live.com", "facebook.com", "instagram.com", "whatsapp.com", "x.com", "twitter.com", "t.me", "telegram.org", "telegram.me",
+        "github.com", "gitlab.com", "discord.com", "linkedin.com", "reddit.com", "pinterest.com", "tiktok.com", "twitch.tv", "spotify.com", "steampowered.com", "steamcommunity.com", "paypal.com", "stripe.com", "amazon.com",
+        "viber.com", "wikipedia.org", "liqpay.ua", "monobank.ua",
+    ];
+    let host = host(url);
+    let query = url.split_once('?').map_or("", |q| q.1);
+    (url.starts_with("https:") && KNOWN.iter().any(|k| host.strip_suffix(k).is_some_and(|h| h.is_empty() || h.ends_with('.'))))
+        || (query.contains("client_id=") && (query.contains("redirect_uri=") || query.contains("response_type="))) || query.contains("SAMLRequest=")
+}
+
 /// Имя сайта целиком, как его видит сама страница
 fn host(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
@@ -765,6 +786,15 @@ mod tests {
     fn conditions_pick_our_part() {
         let list = "a\n!#if env_firefox\nb\n!#else\nc\n!#endif\n!#if !env_mobile && env_chromium\nd\n!#if cap_html_filtering\ne\n!#endif\nf\n!#endif\ng";
         assert_eq!(sift(list).split_whitespace().collect::<String>(), "acdfg");
+    }
+
+    #[test]
+    fn knows_sites() {
+        assert!(same_site("https://a.example.co.uk/x", "https://b.example.co.uk/"));
+        assert!(!same_site("https://ads.net/x", "https://example.com/"));
+        assert!(!same_site("http://localhost:1/", "http://127.0.0.1:1/") && !same_site("http://127.0.0.1:1/", "http://localhost:1/") && !same_site("http://10.0.0.1/", "http://10.0.0.2/"));
+        assert!(welcome("https://accounts.google.com/o/oauth2/auth?x=1") && welcome("https://id.site.net/go?client_id=1&redirect_uri=x"));
+        assert!(!welcome("https://notgoogle.com/") && !welcome("http://google.com/") && !welcome("https://ads.net/?u=google.com"));
     }
 
     #[test]

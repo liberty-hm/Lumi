@@ -13,7 +13,7 @@ use windows::{
         UI::Shell::SHCreateMemStream,
         UI::WindowsAndMessaging::{EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible, WS_EX_TOPMOST},
     },
-    core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, Result},
+    core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, Result, w},
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -66,7 +66,8 @@ pub enum Ev {
     Arrived(u64, u64),
     Finished(u64, u64, bool),
     Icon(u64, String),
-    Popup { opener: u64, background: bool, popup: Popup },
+    /// `asked` — страница открыла его в ответ на щелчок или клавишу
+    Popup { opener: u64, background: bool, asked: bool, popup: Popup },
     Fullscreen(u64, bool),
     /// Страница получила клавиатуру
     Focused(u64),
@@ -106,6 +107,10 @@ pub enum Ev {
     Floated(u64, String),
     /// Что с окошком поверх остальных: "on", "left" (закрылось), "tab" (видео играет дальше), "off"
     Pip(u64, String),
+    /// Щёлкнули по странице: сайт ссылки под мышью или пусто
+    Clicked(u64, String),
+    /// Кадр живой карточки и его номер для ответа
+    Live(u64, String, i64),
     /// Есть ли на вкладке недописанный текст
     Draft(u64, bool),
     /// Выделено для копирования: вкладка, какой это был раз и текст; `None` — выделить здесь нельзя
@@ -370,7 +375,9 @@ fn setup_page(c: &ICoreWebView2Controller, id: u64, private: bool, ads: &Rc<Ads>
         c.add_ZoomFactorChanged(&ZoomFactorChangedEventHandler::create(Box::new(move |_, _| { b.send(Ev::Zoom(id)); Ok(()) })), &mut tok)?;
         w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(format!("if (window === top) {}()", play_js())), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
         w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script(include_str!("../ui/draft.js"))), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
-        w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script(include_str!("../ui/pipsay.js"))), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
+        for js in [include_str!("../ui/pipsay.js"), include_str!("../ui/clicks.js")] {
+            w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script(js)), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
+        }
         let b = bus.clone();
         w.cast::<ICoreWebView2_4>()?.add_FrameCreated(&FrameCreatedEventHandler::create(Box::new(move |_, a| {
             if let Some(f) = a.and_then(|a| a.Frame().ok()) {
@@ -432,6 +439,7 @@ fn setup_page(c: &ICoreWebView2Controller, id: u64, private: bool, ads: &Rc<Ads>
                 // Сообщение может прислать и сам сайт; оно лишь ускоряет показ его же вкладки или открывает меню с вопросом
                 let from = a.as_ref().map(|a| text(|p| a.Source(p))).unwrap_or_default();
                 match a.map(|a| text(|p| a.TryGetWebMessageAsString(p))).as_deref() {
+                    Some(m) if m.starts_with("violet:click:") => b.send(Ev::Clicked(id, m["violet:click:".len()..].to_owned())),
                     Some(m) if m.starts_with("violet:pip:") => b.send(Ev::Pip(id, m["violet:pip:".len()..].to_owned())),
                     Some("violet:painted") => b.send(Ev::Painted(id)),
                     Some("violet:install") => b.send(Ev::Store(id, true)),
@@ -467,7 +475,8 @@ fn setup_page(c: &ICoreWebView2Controller, id: u64, private: bool, ads: &Rc<Ads>
                     return args.SetHandled(true);
                 }
                 let deferral = args.GetDeferral()?;
-                b.send(Ev::Popup { opener: id, background: down(VK_CONTROL.0), popup: Popup { args, deferral } });
+                let asked = flag(|p| args.IsUserInitiated(p));
+                b.send(Ev::Popup { opener: id, background: down(VK_CONTROL.0), asked, popup: Popup { args, deferral } });
                 Ok(())
             })),
             &mut tok,
@@ -599,8 +608,11 @@ fn frame_says(f: &ICoreWebView2Frame, id: u64, bus: &Bus) -> Result<()> {
     let b = bus.clone();
     unsafe {
         f.cast::<ICoreWebView2Frame2>()?.add_WebMessageReceived(&FrameWebMessageReceivedEventHandler::create(Box::new(move |_, a| {
-            if let Some(m) = a.map(|a| text(|p| a.TryGetWebMessageAsString(p))).as_deref().and_then(|m| m.strip_prefix("violet:pip:")) {
+            let m = a.map(|a| text(|p| a.TryGetWebMessageAsString(p))).unwrap_or_default();
+            if let Some(m) = m.strip_prefix("violet:pip:") {
                 b.send(Ev::Pip(id, m.to_owned()));
+            } else if let Some(m) = m.strip_prefix("violet:click:") {
+                b.send(Ev::Clicked(id, m.to_owned()));
             }
             Ok(())
         })), &mut tok)?;
@@ -694,6 +706,42 @@ pub fn card(web: &ICoreWebView2, id: u64, bus: &Bus) -> Result<()> {
             Ok(())
         }));
         web.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, &s, &done)
+    }
+}
+
+/// Живая карточка: пока она есть, страница присылает уменьшенные кадры, следующий — после ответа на прошлый
+pub struct Live {
+    pub id: u64,
+    web: ICoreWebView2,
+    from: ICoreWebView2DevToolsProtocolEventReceiver,
+    tok: i64,
+}
+impl Live {
+    pub fn new(web: &ICoreWebView2, id: u64, bus: &Bus) -> Result<Self> {
+        let (bus, mut tok) = (bus.clone(), 0i64);
+        let from = unsafe { web.GetDevToolsProtocolEventReceiver(w!("Page.screencastFrame"))? };
+        unsafe {
+            from.add_DevToolsProtocolEventReceived(&DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, a| {
+                let Some(a) = a else { return Ok(()) };
+                let mut v: serde_json::Value = serde_json::from_str(&text(|p| a.ParameterObjectAsJson(p))).unwrap_or_default();
+                if let (Some(n), serde_json::Value::String(data)) = (v["sessionId"].as_i64(), v["data"].take()) {
+                    bus.send(Ev::Live(id, data, n));
+                }
+                Ok(())
+            })), &mut tok)?;
+        }
+        crate::bubble::ask(web, "", "Page.startScreencast", &serde_json::json!({"format": "jpeg", "quality": 70, "maxWidth": 960, "maxHeight": 960, "everyNthFrame": 2}), |_| {});
+        Ok(Self { id, web: web.clone(), from, tok })
+    }
+
+    pub fn seen(&self, n: i64) {
+        crate::bubble::ask(&self.web, "", "Page.screencastFrameAck", &serde_json::json!({"sessionId": n}), |_| {});
+    }
+}
+impl Drop for Live {
+    fn drop(&mut self) {
+        let _ = unsafe { self.from.remove_DevToolsProtocolEventReceived(self.tok) };
+        crate::bubble::ask(&self.web, "", "Page.stopScreencast", &serde_json::json!({}), |_| {});
     }
 }
 

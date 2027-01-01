@@ -9,7 +9,7 @@ pub struct Settings(Map<String, Value>);
 
 fn defaults() -> Map<String, Value> {
     let v = json!({
-        "theme": "violet", "accent": "", "glass": 88, "wallpaper": "doodles", "wall": 80, "bar": true, "motion": true, "sites": true, "pages": "auto", "ads": true, "cookies": true, "skips": true, "float": true, "beat": true, "tunes": {},
+        "theme": "violet", "accent": "", "glass": 88, "wallpaper": "doodles", "wall": 80, "bar": true, "motion": true, "sites": true, "pages": "auto", "ads": true, "guard": true, "cookies": true, "skips": true, "float": true, "beat": true, "tunes": {},
         "dark": "off", "dark_bright": 100, "dark_contrast": 100, "dark_sepia": 0,
         "engine": "google", "restore": true, "history": true, "sleep": 5, "tracking": "balanced", "update": true, "passwords": true, "translate": "ru",
     });
@@ -53,7 +53,7 @@ fn valid(key: &str, v: &Value) -> bool {
         "engine" => crate::input::ENGINES.iter().any(|(id, _)| Some(*id) == v.as_str()),
         "translate" => one_of(&["ru", "uk", "en"]),
         "tracking" => one_of(&["none", "basic", "balanced", "strict"]),
-        "passwords" | "update" | "ads" | "cookies" | "skips" | "float" | "beat" | "bar" | "motion" | "sites" | "restore" | "history" => v.is_boolean(),
+        "passwords" | "update" | "ads" | "guard" | "cookies" | "skips" | "float" | "beat" | "bar" | "motion" | "sites" | "restore" | "history" => v.is_boolean(),
         _ => false,
     }
 }

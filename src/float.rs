@@ -30,9 +30,9 @@ unsafe extern "system" fn seen(_: HWINEVENTHOOK, event: u32, window: HWND, objec
         if GetAncestor(window, GA_ROOT) != window || String::from_utf16_lossy(&name[..n]) != "Chrome_WidgetWin_1" || style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 != 0 {
             return;
         }
-        for (kind, w, h) in [(ICON_BIG, SM_CXICON, SM_CYICON), (ICON_SMALL, SM_CXSMICON, SM_CYSMICON)] {
+        for (kind, size) in [(ICON_BIG, crate::app::bar_icon() as i32), (ICON_SMALL, GetSystemMetrics(SM_CXSMICON))] {
             let module = GetModuleHandleW(None).unwrap_or_default();
-            if let Ok(icon) = LoadImageW(Some(module.into()), PCWSTR(1 as _), IMAGE_ICON, GetSystemMetrics(w), GetSystemMetrics(h), LR_SHARED) {
+            if let Ok(icon) = LoadImageW(Some(module.into()), PCWSTR(1 as _), IMAGE_ICON, size, size, LR_SHARED) {
                 SendMessageTimeoutW(window, WM_SETICON, WPARAM(kind as usize), LPARAM(icon.0 as isize), SMTO_ABORTIFHUNG, 200, None);
             }
         }

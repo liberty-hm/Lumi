@@ -35,7 +35,7 @@ use windows::{
 };
 
 use crate::{
-    ads::Ads,
+    ads::{Ads, same_site, welcome},
     asks::{self, Answer, Ask},
     bubble::{self, Over, Say},
     crx::{self, Pack},
@@ -274,6 +274,15 @@ enum Later {
     Key(Shortcut),
 }
 
+/// Вкладка, которую не дали открыть: её адрес помним, пока видно сообщение
+struct Held {
+    n: u64,
+    opener: u64,
+    background: bool,
+    url: String,
+    until: Instant,
+}
+
 struct Tab {
     id: u64,
     url: String,
@@ -307,6 +316,8 @@ struct Tab {
     /// Скрипт тёмного режима: для каких настроек подключён и его ключ (пустой — ответ ещё не пришёл)
     dark: Option<(u32, String)>,
     popup: Option<Popup>,
+    /// Куда вела ссылка, по которой здесь щёлкнули последней, и когда
+    clicked: Option<(String, Instant)>,
     /// Открыта страницей: её первый документ может не суметь сообщить о готовности
     opened: bool,
     /// Когда страница падала в последний раз
@@ -422,6 +433,13 @@ struct App {
     drafts: Vec<(u64, u64, bool)>,
     /// Окно разрешили закрыть вместе с недописанным
     drafts_ok: bool,
+    /// Вкладка, которую сайт открыл сам: ждёт, не захочет ли её человек
+    held: Option<Held>,
+    held_last: u64,
+    /// Кому и куда открывать вкладки уже разрешили, пока Lumi открыт
+    pardons: Vec<(String, String)>,
+    /// Карточки стола, на которых идёт видео
+    live: Vec<webview::Live>,
     /// Вкладка, чьё видео сейчас в окошке
     floating: Option<u64>,
     /// Чьё видео сейчас в окошке, кто бы его ни открыл; где окошко стоит и когда это проверить снова
@@ -642,7 +660,7 @@ pub fn run(dir: PathBuf) -> ! {
     let window = WindowBuilder::new()
         .with_title("Lumi")
         .with_window_icon(Icon::from_resource(1, Some(PhysicalSize::new(16, 16))).ok())
-        .with_taskbar_icon(Icon::from_resource(1, Some(PhysicalSize::new(32, 32))).ok())
+        .with_taskbar_icon(Icon::from_resource(1, Some(PhysicalSize::new(bar_icon(), bar_icon()))).ok())
         .with_window_classname(CLASS)
         .with_inner_size(LogicalSize::new(width, height))
         .with_min_inner_size(LogicalSize::new(560.0, 360.0))
@@ -714,6 +732,10 @@ pub fn run(dir: PathBuf) -> ! {
         quitting: None,
         drafts: vec![],
         drafts_ok: false,
+        held: None,
+        held_last: 0,
+        pardons: Vec::new(),
+        live: Vec::new(),
         floating: None,
         pip: None,
         pip_hit: None,
@@ -908,11 +930,17 @@ pub fn run(dir: PathBuf) -> ! {
                 .chain(app.tasks_at)
                 .chain(app.snap_at)
                 .chain(app.pip.map(|p| p.2))
+                .chain(app.held.as_ref().map(|h| h.until))
                 .chain((app.fade.is_some() || app.fly.is_some() || app.tools().is_some_and(|t| t.roll.is_some()) || app.rolling || app.holes.iter().any(Hole::moving)).then(|| Instant::now() + Duration::from_millis(8)))
                 .min();
             *flow = ControlFlow::WaitUntil(leaving.map_or(wait, |at| at.min(wait)));
         }
     })
+}
+
+/// Размер значка в панели задач. Другой Windows ужимает сама, и он мутнеет
+pub fn bar_icon() -> u32 {
+    unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() * 24 / 96 }
 }
 
 impl App {
@@ -1071,15 +1099,19 @@ impl App {
                     self.touch();
                 }
             }
-            Ev::Popup { opener, background, popup } => {
-                self.close_bubble();
+            Ev::Popup { opener, background, asked, popup } => {
                 let url = text(|p| unsafe { popup.args.Uri(p) });
-                let id = self.add_tab(url, Some(popup), Some(opener).filter(|o| *o > 0));
-                self.follow(id, Some(opener));
+                if self.stray(opener, &url, asked) { self.hold(opener, background, url, popup) } else { self.let_in(opener, background, url, Some(popup)) }
+            }
+            Ev::Clicked(id, site) => {
                 if let Some(t) = self.tab_mut(id) {
-                    (t.opener, t.bare) = (Some(opener), true);
+                    t.clicked = Some((site, Instant::now()));
                 }
-                if background { self.ensure_view(id) } else { self.activate(id) }
+            }
+            Ev::Live(id, data, n) => {
+                if self.live.iter().any(|l| l.id == id) {
+                    self.post(json!({"t": "live", "id": id, "data": data, "n": n}));
+                }
             }
             Ev::Fullscreen(id, on) => {
                 if Some(id) == self.active {
@@ -1530,6 +1562,12 @@ impl App {
                     self.touch();
                 }
                 "on" => self.desk_opened(),
+                "live" => self.set_live(m["list"].as_array().into_iter().flatten().filter_map(|v| v.as_u64()).collect()),
+                "seen" => {
+                    if let (Some(l), Some(n)) = (self.live.iter().find(|l| l.id == id), m["n"].as_i64()) {
+                        l.seen(n);
+                    }
+                }
                 "off" => self.activate(if self.tab(id).is_some() { id } else { self.active.unwrap_or(0) }),
                 "snap" if self.snapped.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) => self.snap(),
                 _ => {}
@@ -1562,6 +1600,11 @@ impl App {
                 self.push = true;
             }
             // Разрешить рекламу на этом сайте (`on`) или снова блокировать. Уже загруженное меняется только с обновлением страницы
+            "let_in" => {
+                if let Some(h) = self.held.take_if(|h| h.n == id) {
+                    self.forgive(h);
+                }
+            }
             "ads_site" if !arg.is_empty() => {
                 let private = m["private"] == true;
                 self.ads.allow(arg, m["on"] == true, private);
@@ -2159,6 +2202,7 @@ impl App {
             script: None,
             dark: None,
             opened: false,
+            clicked: None,
             popup,
             crashed: None,
             finder: None,
@@ -2237,6 +2281,7 @@ impl App {
         if self.tab(id).is_none() {
             return;
         }
+        self.set_live(Vec::new());
         if std::mem::take(&mut self.desk) {
             self.desk_out = true;
         }
@@ -2414,6 +2459,40 @@ impl App {
         self.focus_shell();
     }
 
+    /// Какие карточки сейчас живые. Страница, которую не смотрят, на это время рисуется за краем окна
+    fn set_live(&mut self, want: Vec<u64>) {
+        let want: Vec<u64> = want.into_iter().filter(|_| self.desk).collect();
+        for l in self.live.extract_if(.., |l| !want.contains(&l.id)).collect::<Vec<_>>() {
+            self.behind(l.id, false);
+        }
+        for id in want {
+            if self.live.iter().any(|l| l.id == id) {
+                continue;
+            }
+            if let Some(Ok(l)) = self.tab(id).and_then(|t| t.view.as_ref()).map(|v| webview::Live::new(&v.web, id, &self.bus)) {
+                self.behind(id, true);
+                self.live.push(l);
+            }
+        }
+    }
+
+    fn behind(&self, id: u64, on: bool) {
+        if self.active == Some(id) || self.beside == Some(id) {
+            return;
+        }
+        let Some((t, host)) = self.tab(id).and_then(|t| Some((t, t.host?))) else { return };
+        let (size, y) = (self.window.inner_size(), self.page_top());
+        unsafe {
+            if on {
+                let _ = SetWindowPos(host, None, -4 * size.width as i32, y, size.width as i32, (size.height as i32 - y).max(1), SWP_NOACTIVATE | SWP_NOZORDER);
+            }
+            let _ = ShowWindow(host, if on { SW_SHOWNA } else { SW_HIDE });
+            if let Some(v) = &t.view {
+                let _ = v.ctl.SetIsVisible(on);
+            }
+        }
+    }
+
     /// Запоминает, как выглядит открытая страница: когда она уйдёт с экрана, снять её уже не выйдет
     fn snap(&mut self) {
         self.snap_at = None;
@@ -2436,6 +2515,49 @@ impl App {
                 webview::float(&v.web, id, "go", &self.bus);
             }
         }
+    }
+
+    // ---- вкладки, которые сайты открывают сами
+
+    /// Лишняя ли это вкладка: её открыли без щелчка или она ведёт не туда, куда вела ссылка под мышью
+    fn stray(&self, opener: u64, url: &str, asked: bool) -> bool {
+        let Some(t) = self.tab(opener).filter(|t| t.url.starts_with("http")) else { return false };
+        if !self.settings.on("guard") || self.ads.allowed(&t.url, t.private) || self.pardons.iter().any(|(from, to)| from == input::host(&t.url) && to == input::host(url)) {
+            return false;
+        }
+        // Ссылка под мышью открывается, даже если перед ней тем же щелчком подсунули что-то ещё
+        if t.clicked.as_ref().is_some_and(|c| !c.0.is_empty() && c.1.elapsed() < Duration::from_secs(5) && same_site(url, &c.0)) {
+            return false;
+        }
+        !asked || (url.starts_with("http") && !same_site(url, &t.url) && !welcome(url))
+    }
+
+    /// Отказываем сразу: пока ответа нет, страница стоит
+    fn hold(&mut self, opener: u64, background: bool, url: String, popup: Popup) {
+        let _ = unsafe { popup.args.SetHandled(true).and_then(|()| popup.deferral.Complete()) };
+        self.held_last += 1;
+        self.post(json!({"t": "stray", "n": self.held_last, "site": input::host(&url), "open": url.starts_with("http")}));
+        self.held = Some(Held { n: self.held_last, opener, background, url, until: Instant::now() + Duration::from_secs(8) });
+    }
+
+    /// Вкладку всё-таки захотели: дальше этот сайт открывает её без вопросов
+    fn forgive(&mut self, h: Held) {
+        let Some(from) = self.tab(h.opener).map(|t| input::host(&t.url).to_owned()) else { return };
+        self.pardons.push((from, input::host(&h.url).to_owned()));
+        // Пустое окно сайт должен заполнить сам, поэтому здесь его только разрешаем
+        if h.url.starts_with("http") {
+            self.let_in(h.opener, h.background, h.url, None);
+        }
+    }
+
+    fn let_in(&mut self, opener: u64, background: bool, url: String, popup: Option<Popup>) {
+        self.close_bubble();
+        let id = self.add_tab(url, popup, Some(opener).filter(|o| *o > 0));
+        self.follow(id, Some(opener));
+        if let Some(t) = self.tab_mut(id) {
+            (t.opener, t.bare) = (Some(opener), true);
+        }
+        if background { self.ensure_view(id) } else { self.activate(id) }
     }
 
     // ---- две страницы рядом
@@ -2929,6 +3051,9 @@ impl App {
                 None => self.pip = None,
             }
         }
+        if self.held.as_ref().is_some_and(|h| h.until <= Instant::now()) {
+            self.held = None;
+        }
         if self.snap_at.is_some_and(|at| at <= Instant::now()) {
             self.snap();
         }
@@ -3400,6 +3525,7 @@ impl App {
                     }
                 }
                 None => {
+                    self.set_live(Vec::new());
                     self.desk_out |= std::mem::take(&mut self.desk);
                     self.leave_cover();
                     self.focus();
@@ -4046,7 +4172,7 @@ impl App {
         let made = WindowBuilder::new()
             .with_title("Диспетчер задач — Lumi")
             .with_window_icon(Icon::from_resource(1, Some(PhysicalSize::new(16, 16))).ok())
-            .with_taskbar_icon(Icon::from_resource(1, Some(PhysicalSize::new(32, 32))).ok())
+            .with_taskbar_icon(Icon::from_resource(1, Some(PhysicalSize::new(bar_icon(), bar_icon()))).ok())
             .with_window_classname("VioletTasks")
             .with_inner_size(LogicalSize::new(SOLO.0, SOLO.1))
             .with_min_inner_size(LogicalSize::new(440.0, 340.0))
