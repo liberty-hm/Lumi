@@ -40,6 +40,7 @@ function makeRow(id: number): HTMLElement {
     const from = list.indexOf(rows.get(dragged)!), to = list.indexOf(row);
     send("move", { id: dragged, to: from < to ? to - 1 : to });
   };
+  playerOn(row, id);
   return row;
 }
 
@@ -87,8 +88,10 @@ function render(s: State & Shared) {
     const name = t.title || pretty(t.url) || (t.private ? "Инкогнито" : "Новая вкладка");
     const on = t.id === s.active;
     const appeared = on && !row.classList.contains("on");
-    row.className = `tab${on ? " on" : ""}${t.waiting ? " loading" : ""}${t.asleep ? " asleep" : ""}${t.pinned ? " pin" : ""}${t.muted ? " muted" : ""}${t.asks ? " asks" : ""}${t.private && !t.blank ? " private" : ""}`;
-    row.title = name;
+    row.className = `tab${on ? " on" : ""}${t.waiting ? " loading" : ""}${t.asleep ? " asleep" : ""}${t.pinned ? " pin" : ""}${t.muted ? " muted" : ""}${t.asks ? " asks" : ""}${t.sound && moving() ? " sounds" : ""}${t.id === fused ? " fused" : ""}${t.private && !t.blank ? " private" : ""}`;
+    // У вкладки с музыкой вместо подсказки пульт
+    row.title = t.played ? "" : name;
+    row.dataset.loud = String(loudOf(t.id));
     soundOn(row, t.sound);
     row.children[1].textContent = name;
     const key = t.icon || t.url || (t.private ? "mask" : "");
@@ -104,6 +107,8 @@ function render(s: State & Shared) {
     if (fresh) tabEnters(row);
     if (appeared) row.scrollIntoView({ block: "nearest", inline: "nearest" });
   });
+
+  { const box = playerBox(); if (box) { if (shown.some((t) => t.id === playerId)) setTimeout(() => { const b = playerBox(); if (b) drawPlayer(b); }); else closeMenu(); } }
 
   if (moved && moving()) order.forEach((e, i) => { if (e.offsetLeft !== was[i]) play(e, [{ transform: `translateX(${was[i] - e.offsetLeft}px)` }, { transform: "none" }], 320); });
 
@@ -335,6 +340,8 @@ host.addEventListener("message", (e: any) => {
   else if (m.t === "bye") windowCloses();
   else if (m.t === "notice") notice(m.text);
   else if (m.t === "otp") gotCodes(m);
+  else if (m.t === "play") gotPlay(m);
+  else if (m.t === "art") gotArt(m);
   else if (m.t === "sound") gotSound(m);
   else if (m.t === "tr") gotTranslated(m);
   else if (m.t === "logins") gotLogins(m);

@@ -76,6 +76,7 @@ function markLook(s: Settings) {
 function closeMenu() {
   if ($("menu").hidden) return;
   popLeaves("menu");
+  unfuse();
 }
 
 let menuAt: HTMLElement | null = null, justClosed: HTMLElement | null = null;
@@ -83,7 +84,7 @@ let menuAt: HTMLElement | null = null, justClosed: HTMLElement | null = null;
 const menuAgain = (at: HTMLElement) => { const again = justClosed === at; justClosed = null; return again; };
 
 /** Открывает меню с готовыми строками под элементом, а если дано место щелчка — там */
-function popMenu(at: HTMLElement, rows: HTMLElement[], x?: number) {
+function popMenu(at: HTMLElement, rows: HTMLElement[], x?: number, y?: number) {
   if (!$("menu").hidden) closeMenu();
   const menu = $("menu"), r = at.getBoundingClientRect(), top = Math.round(r.bottom) + 6;
   menu.replaceChildren(...rows);
@@ -91,7 +92,7 @@ function popMenu(at: HTMLElement, rows: HTMLElement[], x?: number) {
   menu.style.maxHeight = `${Math.max(120, innerHeight - top - 10)}px`;
   menu.style.right = "auto";
   menu.style.left = `${Math.max(6, Math.min(x ?? r.left, innerWidth - menu.offsetWidth - 8))}px`;
-  menu.style.top = `${Math.max(46, Math.min(top, innerHeight - menu.offsetHeight - 8))}px`;
+  menu.style.top = `${y ?? Math.max(46, Math.min(top, innerHeight - menu.offsetHeight - 8))}px`;
   menuAt = at;
   menuShown();
 }

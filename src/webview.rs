@@ -87,6 +87,8 @@ pub enum Ev {
     /// Есть ли на новой странице поле пароля
     LoginLeft(u64, bool),
     /// Перевести выделенное на этой вкладке
+    /// Что играет на вкладке (ответ `play`)
+    Play(u64, serde_json::Value),
     /// Вкладка заиграла или замолчала
     Sound(u64, bool),
     Translate(u64, String),
@@ -333,6 +335,7 @@ fn setup_page(c: &ICoreWebView2Controller, id: u64, private: bool, ads: &Rc<Ads>
         own.SetIsGeneralAutofillEnabled(false)?;
         let b = bus.clone();
         c.add_ZoomFactorChanged(&ZoomFactorChangedEventHandler::create(Box::new(move |_, _| { b.send(Ev::Zoom(id)); Ok(()) })), &mut tok)?;
+        w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(format!("if (window === top) {}()", play_js())), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
         w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(STORE_JS), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
 
         w.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(format!("if (window === top && window.chrome?.webview) ({})(chrome.webview.postMessage.bind(chrome.webview))", script(include_str!("../ui/pass.js")).trim())), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
@@ -528,6 +531,21 @@ fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Shortcut> {
 
 pub fn run_script(web: &ICoreWebView2, js: &str, then: impl FnOnce() + 'static) -> Result<()> {
     unsafe { web.ExecuteScript(&HSTRING::from(js), &ExecuteScriptCompletedHandler::create(Box::new(move |_, _| { then(); Ok(()) }))) }
+}
+
+fn play_js() -> String {
+    format!("({})", script(include_str!("../ui/play.js")).trim())
+}
+
+/// Просьба к пульту страницы: пауза, следующая, громкость. Ответом приходит, что играет теперь
+pub fn play(web: &ICoreWebView2, id: u64, what: &str, value: f64, bus: &Bus) {
+    let bus = bus.clone();
+    let js = format!("{}({}, {value})", play_js(), serde_json::json!(what));
+    let done = ExecuteScriptCompletedHandler::create(Box::new(move |_, r| {
+        bus.send(Ev::Play(id, serde_json::from_str(&r).unwrap_or_default()));
+        Ok(())
+    }));
+    let _ = unsafe { web.ExecuteScript(&HSTRING::from(js), &done) };
 }
 
 /// Снимает видимую часть страницы

@@ -41,11 +41,11 @@ function flow(now: number) {
 }
 
 function drawWave(w: Wave, live: number[], dt: number) {
-  const { y, v, canvas, row } = w, n = y.length, W = row.clientWidth, H = row.clientHeight, k = devicePixelRatio;
+  const { y, v, canvas, row } = w, n = y.length, W = row.clientWidth, H = row.clientHeight, k = devicePixelRatio, loud = Math.sqrt(+(row.dataset.loud ?? 1));
   if (!W) return;
   // Каждая точка на пружине и тянет за собой соседей, поэтому поверхность ведёт себя как жидкость
   for (let i = 0; i < n; i++) {
-    const at = i / (n - 1) * 11, a = Math.floor(at), want = ((live[a] ?? 0) * (1 - at + a) + (live[a + 1] ?? live[a] ?? 0) * (at - a)) ** 1.9;
+    const at = i / (n - 1) * 11, a = Math.floor(at), want = ((live[a] ?? 0) * (1 - at + a) + (live[a + 1] ?? live[a] ?? 0) * (at - a)) ** 1.9 * loud;
     const pull = ((y[i - 1] ?? y[i]) + (y[i + 1] ?? y[i])) / 2 - y[i];
     v[i] = (v[i] + ((want - y[i]) * 190 + pull * 90) * dt) * Math.exp(-13 * dt);
   }
@@ -59,7 +59,7 @@ function drawWave(w: Wave, live: number[], dt: number) {
   colors.forEach((c, i) => fill.addColorStop(colors.length > 1 ? i / (colors.length - 1) : 0, c));
   g.fillStyle = fill;
   // Дальняя волна бледнее, выше и плывёт навстречу ближней
-  for (const [alpha, high, speed, phase] of [[.3, 1, -1.1, 2], [.5, .74, 1.6, 0]] as const) {
+  for (const [alpha, high, speed, phase] of [[.4, 1, -1.1, 2], [.72, .74, 1.6, 0]] as const) {
     g.globalAlpha = alpha * w.level;
     const top = (i: number) => {
       const swell = Math.sin(i * .9 + waveTime * speed + phase) * .05 + Math.sin(i * 1.7 - waveTime * speed * 1.4) * .03;

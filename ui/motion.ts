@@ -221,14 +221,14 @@ const SHUT = "inset(0 0 100% 0 round 16px)", OPEN = "inset(0 0 0 0 round 16px)";
 function menuEnters() {
   if (!moving()) return;
   if (!throughHole()) play($("menu"), [{ clipPath: SHUT }, { clipPath: OPEN }], 170);
-  cascade($("menu").querySelectorAll(".dot, .offer, .say, .row, .extra .switch, .tiny"), [{ transform: "translateX(18px)", opacity: 0 }, {}], 260, 22, throughHole() ? 30 : 0);
+  cascade($("menu").querySelectorAll(".dot, .offer, .say, .row, .extra .switch, .tiny"), [{ transform: playerBox() ? "translateY(-12px)" : "translateX(18px)", opacity: 0 }, {}], 260, 22, throughHole() ? 30 : 0);
 }
 
 /** Прячет меню или подсказки. Сначала сворачивается вырез в странице, потом исчезает само окошко */
 function popLeaves(id: "menu" | "drop" | "talk") {
   const e = $(id);
   if (moving()) {
-    const side = id !== "drop" ? "translateX(18px)" : "translateY(-6px)";
+    const side = playerBox() && id === "menu" ? "translateY(-12px)" : id !== "drop" ? "translateX(18px)" : "translateY(-6px)";
     const g = leaveGhost(e, "over", (g) => g.querySelectorAll(".dot, .offer, .say, .row, .extra .switch, .tiny, .part, hr"), [{}, { transform: side, opacity: 0 }], 240);
     if (!throughHole()) g.animate([{ clipPath: OPEN }, { clipPath: SHUT }], { duration: 130, delay: document.body.classList.contains("paged") ? 60 : 30, easing: "ease-in", fill: "both" });
   }

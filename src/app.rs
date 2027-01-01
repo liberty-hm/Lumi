@@ -257,6 +257,10 @@ struct Tab {
     muted: bool,
     /// Сейчас в ней играет звук
     sound: bool,
+    /// На этой странице уже что-то играло: у вкладки есть пульт
+    played: bool,
+    /// Громкость вкладки, от 0 до 1
+    loud: f64,
     /// Инкогнито: ни истории, ни сеанса, а данные сайтов движок держит в памяти до закрытия последней такой вкладки
     private: bool,
     /// Последний начатый переход и тот, чей документ сейчас во вкладке
@@ -324,6 +328,8 @@ struct App {
     offers: Vec<Offer>,
     /// Слушает музыку для волны на вкладке, только пока она видна
     ear: Option<sound::Ear>,
+    /// Обложки, которые ещё скачиваются
+    arts: Vec<(String, Receiver<Option<Vec<u8>>>)>,
     engine: u32,
     /// Ждём, пока на этой вкладке выделят текст: он сразу скопируется
     grab: Option<(u64, u64)>,
@@ -547,6 +553,7 @@ pub fn run(dir: PathBuf) -> ! {
         otp: Otp::load(&store),
         passes: Passes::load(&store),
         offers: vec![],
+        arts: vec![],
         ear: None,
         engine: 0,
         grab: None,
@@ -733,6 +740,7 @@ impl App {
     fn drain(&mut self) {
         self.fetched();
         self.translation_came();
+        self.arts_came();
         match self.otp.answer() {
             Some(Ok(then)) => self.message(&then),
             Some(Err(why)) => self.post(json!({"t": "otp_no", "text": why})),
@@ -788,11 +796,14 @@ impl App {
             Ev::Changed(id) => self.refresh(id),
             Ev::Arrived(id, nav) => {
                 let first = self.tab_mut(id).is_some_and(|t| {
-                    (t.talks, t.hush) = (0, false);
+                    (t.talks, t.hush, t.played) = (0, false, t.sound);
                     std::mem::replace(&mut t.doc, nav) == 0
                 });
                 self.refresh(id);
                 self.apply_zoom(id);
+                if let Some((v, loud)) = self.tab(id).filter(|t| t.loud < 1.).and_then(|t| Some((t.view.as_ref()?, t.loud))) {
+                    webview::play(&v.web, id, "volume", loud, &self.bus);
+                }
                 // Вкладке, открытой ссылкой, движок отдаёт окно пустой страницы и подключённые скрипты в нём не повторяет
                 if first {
                     self.tell_dark(id, false);
@@ -883,9 +894,16 @@ impl App {
                 }
             }
             Ev::LoginLeft(id, false) => self.offer_login(id),
+            Ev::Play(id, mut now) => {
+                if now.is_object() {
+                    (now["t"], now["id"]) = (json!("play"), json!(id));
+                    self.post(now);
+                }
+            }
             Ev::Sound(id, on) => {
                 if let Some(t) = self.tab_mut(id) {
                     t.sound = on;
+                    t.played |= on;
                     self.push = true;
                 }
             }
@@ -1206,6 +1224,19 @@ impl App {
             }
             "new" => self.shortcut(Shortcut::NewTab),
             "tab" => self.tab_action(id, arg),
+            "play" => {
+                let (bus, value) = (self.bus.clone(), m["v"].as_f64().unwrap_or(0.).clamp(0., 1.));
+                if let Some(t) = self.tab_mut(id).filter(|t| !t.asleep) {
+                    if arg == "volume" && t.loud != value {
+                        t.loud = value;
+                    }
+                    if let Some(v) = &t.view {
+                        webview::play(&v.web, id, arg, value, &bus);
+                    }
+                    self.push |= arg == "volume";
+                }
+            }
+            "art" => self.fetch_art(arg),
             "open" => self.open(arg, m["new"] != true),
             "query" => {
                 let hits: Vec<Value> = self.store.search(arg, 6).into_iter().map(|(url, title)| json!({"url": url, "title": title})).collect();
@@ -1797,6 +1828,8 @@ impl App {
             pinned: false,
             muted: false,
             sound: false,
+            played: false,
+            loud: 1.,
             private: false,
             nav: 0,
             doc: 0,
@@ -3403,6 +3436,31 @@ impl App {
         }
     }
 
+    /// Обложка песни: скачиваем сами, без cookie. Адрес даёт страница, поэтому только https и только картинка
+    fn fetch_art(&mut self, url: &str) {
+        let allowed = url.starts_with("https://") || cfg!(debug_assertions) && url.starts_with("http://localhost:");
+        if !allowed || self.arts.len() >= 4 {
+            return self.post(json!({"t": "art", "text": url, "data": if url.starts_with("data:image/") { url } else { "" }}));
+        }
+        let ((tx, rx), wake, from) = (channel(), self.bus.waker(), url.to_owned());
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::crx::get(&from, 3 << 20, "image/").ok());
+            let _ = wake.send_event(());
+        });
+        self.arts.push((url.to_owned(), rx));
+    }
+
+    fn arts_came(&mut self) {
+        let mut done = vec![];
+        self.arts.retain(|(url, rx)| match rx.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            got => { done.push((url.clone(), got.ok().flatten())); false }
+        });
+        for (url, data) in done {
+            self.post(json!({"t": "art", "text": url, "data": data.map(|d| format!("data:image/png;base64,{}", webview::base64(&d)))}));
+        }
+    }
+
     /// Волна на вкладке: слушаем движок, только пока есть кому её показать
     fn hear(&mut self) {
         let want = self.engine != 0 && self.tabs.iter().any(Tab::sounds) && !self.window.is_minimized() && !self.fullscreen && self.motion();
@@ -3466,7 +3524,7 @@ impl App {
     fn tabs_json(&self) -> Vec<Value> {
         self.tabs
             .iter()
-            .map(|t| json!({"id": t.id, "url": t.url, "title": t.title, "icon": t.icon, "loading": t.loading, "waiting": t.waiting, "blank": t.blank(), "inner": t.inner(), "closing": self.closing.is_some_and(|(id, _)| id == t.id), "private": t.private, "pinned": t.pinned, "muted": t.muted, "sound": t.sounds(), "asks": self.asks.iter().any(|a| a.tab == t.id), "asleep": !t.inner() && (t.asleep || t.host.is_none())}))
+            .map(|t| json!({"id": t.id, "url": t.url, "title": t.title, "icon": t.icon, "loading": t.loading, "waiting": t.waiting, "blank": t.blank(), "inner": t.inner(), "closing": self.closing.is_some_and(|(id, _)| id == t.id), "private": t.private, "pinned": t.pinned, "muted": t.muted, "sound": t.sounds(), "played": t.played && t.view.is_some() && !t.asleep, "loud": t.loud, "asks": self.asks.iter().any(|a| a.tab == t.id), "asleep": !t.inner() && (t.asleep || t.host.is_none())}))
             .collect()
     }
 

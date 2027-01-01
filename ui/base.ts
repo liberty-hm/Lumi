@@ -1,4 +1,4 @@
-interface Tab { id: number; url: string; title: string; icon: string; loading: boolean; waiting: boolean; blank: boolean; inner: boolean; asleep: boolean; closing: boolean; pinned: boolean; muted: boolean; sound: boolean; private: boolean; asks: boolean }
+interface Tab { id: number; url: string; title: string; icon: string; loading: boolean; waiting: boolean; blank: boolean; inner: boolean; asleep: boolean; closing: boolean; pinned: boolean; muted: boolean; sound: boolean; played: boolean; loud: number; private: boolean; asks: boolean }
 interface Site { url: string; title: string }
 
 const host = (window as any).chrome.webview;
@@ -55,6 +55,8 @@ const paths: Record<string, string> = {
   zip: "M3 2.500h10v11H3zM8 2.500V4M8 5.500V7M7 9h2v2H7z",
   app: "M2.500 3h11v10h-11zM2.500 6h11M4.500 4.500h.01",
   pause: "M6 4v8M10 4v8",
+  prev: "M12 3.500v9L5.500 8zM3.500 3.500v9",
+  next: "M4 3.500v9L10.500 8zM12.500 3.500v9",
   play: "M5.500 3.500v9l7-4.500z",
   lock: "M4 7.500h8v6H4zM5.500 7.500V5.200a2.500 2.500 0 0 1 5 0v2.300",
   user: "M8 8a2.700 2.700 0 1 0 0-5.400A2.700 2.700 0 0 0 8 8ZM3 13.500c.4-2.700 2.300-4 5-4s4.600 1.300 5 4",
