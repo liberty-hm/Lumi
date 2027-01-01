@@ -3,6 +3,9 @@ interface Site { url: string; title: string }
 
 const host = (window as any).chrome.webview;
 const send = (t: string, data: object = {}) => host.postMessage(JSON.stringify({ t, ...data }));
+/** Это отдельное окно диспетчера задач, а не сам браузер */
+const solo = document.documentElement.classList.contains("solo");
+if (solo) document.title = "Lumi tasks";
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 function el(tag: string, cls = "", text = ""): HTMLElement {
@@ -57,6 +60,7 @@ const paths: Record<string, string> = {
   zip: "M3 2.500h10v11H3zM8 2.500V4M8 5.500V7M7 9h2v2H7z",
   app: "M2.500 3h11v10h-11zM2.500 6h11M4.500 4.500h.01",
   pause: "M6 4v8M10 4v8",
+  pulse: "M1.500 8.500h3L6.500 3l3 10 2-4.500h3",
   prev: "M12 3.500v9L5.500 8zM3.500 3.500v9",
   next: "M4 3.500v9L10.500 8zM12.500 3.500v9",
   play: "M5.500 3.500v9l7-4.500z",

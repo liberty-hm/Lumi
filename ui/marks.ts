@@ -104,6 +104,7 @@ function barMenu(at: HTMLElement, x: number) {
     item("list", "Все закладки", "Ctrl Shift O", () => send("page", { text: "bookmarks" })),
     el("hr"),
     barItem(),
+    taskItem(),
   ], x);
 }
 $("bar").oncontextmenu = (e) => { if (!(e.target as Element).closest(".chip")) barMenu($("bar"), e.clientX); };

@@ -1,6 +1,6 @@
 //! Инструменты разработчика внутри окна. Движок умеет открывать их только отдельным окном, поэтому мы сами открываем их страницу
 //! под сайтом и передаём сообщения между ней и вкладкой. Порт отладки не нужен: всё идёт внутри программы.
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::{Cell, RefCell}, rc::Rc};
 
 use serde_json::{Value, json};
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
@@ -48,11 +48,17 @@ pub struct Link {
     /// Сообщения, пришедшие раньше, чем подключились
     held: RefCell<Vec<Value>>,
     events: RefCell<Vec<(ICoreWebView2DevToolsProtocolEventReceiver, i64)>>,
+    /// Ждут отправки инструментам: большой сайт присылает тысячи мелких сообщений, и по одному они заняли бы секунды
+    queue: RefCell<Vec<String>>,
+    busy: Cell<bool>,
 }
+
+/// Сколько букв уходит инструментам за раз
+const BATCH: usize = 1 << 20;
 
 impl Link {
     pub fn new(page: &ICoreWebView2, front: &ICoreWebView2) -> Rc<Self> {
-        let link = Rc::new(Self { page: page.clone(), front: front.clone(), session: Default::default(), held: Default::default(), events: Default::default() });
+        let link = Rc::new(Self { page: page.clone(), front: front.clone(), session: Default::default(), held: Default::default(), events: Default::default(), queue: Default::default(), busy: Cell::new(false) });
         for name in EVENTS.lines() {
             let _ = link.listen(name);
         }
@@ -138,11 +144,37 @@ impl Link {
         }
     }
 
-    fn tell(&self, mut m: Value, session: &str) {
+    fn tell(self: &Rc<Self>, mut m: Value, session: &str) {
         if session != *self.session.borrow() {
             m["sessionId"] = session.into();
         }
-        run(&self.front, &format!("violetIn({})", json!(m.to_string())));
+        self.queue.borrow_mut().push(json!(m.to_string()).to_string());
+        self.flush();
+    }
+
+    /// Первое сообщение уходит сразу, а накопившиеся за время его доставки — следующей пачкой
+    fn flush(self: &Rc<Self>) {
+        if self.busy.get() || self.queue.borrow().is_empty() {
+            return;
+        }
+        let pack = {
+            let mut queue = self.queue.borrow_mut();
+            let mut size = 0;
+            let n = queue.iter().take_while(|m| { let fits = size < BATCH; size += m.len(); fits }).count();
+            queue.drain(..n).collect::<Vec<_>>().join(",")
+        };
+        self.busy.set(true);
+        let link = Rc::downgrade(self);
+        let done = ExecuteScriptCompletedHandler::create(Box::new(move |_, _| {
+            if let Some(link) = link.upgrade() {
+                link.busy.set(false);
+                link.flush();
+            }
+            Ok(())
+        }));
+        if unsafe { self.front.ExecuteScript(&HSTRING::from(format!("violetIn([{pack}])")), &done) }.is_err() {
+            self.busy.set(false);
+        }
     }
 
     /// Выделяет в дереве элемент, который стоит в этой точке страницы

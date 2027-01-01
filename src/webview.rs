@@ -17,6 +17,7 @@ use windows::{
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Shortcut {
+    Tasks,
     NewTab,
     Address,
     CloseTab,
@@ -50,6 +51,9 @@ pub struct Popup {
 pub enum Ev {
     Env(Result<ICoreWebView2Environment>),
     Shell(Result<ICoreWebView2Controller>),
+    /// Окно диспетчера задач: его содержимое готово и что оно говорит
+    SoloMade(Result<ICoreWebView2Controller>),
+    Solo(String),
     Page(u64, Result<ICoreWebView2Controller>),
     Message(String),
     Key(Shortcut),
@@ -72,6 +76,8 @@ pub enum Ev {
     Bubble(u64, crate::bubble::Say),
     /// Инструменты разработчика и номер их панели
     Tools(u64, crate::tools::Say),
+    /// Процессы движка для диспетчера задач
+    Procs(Vec<crate::tasks::Proc>),
     /// Показать код элемента этой вкладки
     Inspect(u64, What),
     /// Содержимое страницы уже есть, хотя картинки и реклама могут ещё догружаться
@@ -210,8 +216,21 @@ pub fn create(env: &ICoreWebView2Environment, hwnd: HWND, private: bool, done: i
 pub fn create_shell(env: &ICoreWebView2Environment, hwnd: HWND, html: &'static str, bus: &Bus) -> Result<()> {
     let bus = bus.clone();
     create(env, hwnd, false, move |c| {
-        let c = c.and_then(|c| setup_shell(&c, html, &bus).map(|()| c));
+        let c = c.and_then(|c| {
+            keys(&c, &bus)?;
+            let b = bus.clone();
+            setup_shell(&c, HSTRING::from(html), &bus, Ev::Message, move || b.send(Ev::ShellBack)).map(|()| c)
+        });
         bus.send(Ev::Shell(c));
+    })
+}
+
+/// Тот же интерфейс, но в отдельном окне: в нём только диспетчер задач. Клавиши браузера там не действуют
+pub fn create_solo(env: &ICoreWebView2Environment, hwnd: HWND, html: &str, bus: &Bus) -> Result<()> {
+    let (bus, html) = (bus.clone(), HSTRING::from(html.replacen("<html ", "<html class=\"solo\" ", 1)));
+    create(env, hwnd, false, move |c| {
+        let c = c.and_then(|c| setup_shell(&c, html, &bus, Ev::Solo, || {}).map(|()| c));
+        bus.send(Ev::SoloMade(c));
     })
 }
 
@@ -226,7 +245,8 @@ pub fn script(file: &str) -> String {
 /// Скрипт `site.js` как готовый вызов
 fn site_js(mode: &str) -> HSTRING {
     let function = script(SITE_JS);
-    HSTRING::from(format!("({})(\"{mode}\")", function.trim()))
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    HSTRING::from(format!("({})(\"{mode}\", {now})", function.trim()))
 }
 
 /// Подключает анимацию ко всем следующим страницам вкладки
@@ -273,7 +293,8 @@ fn guard(w: &ICoreWebView2, bus: &Bus, mut gone: impl FnMut(&ICoreWebView2) + 's
     unsafe { w.add_ProcessFailed(&h, &mut tok) }
 }
 
-fn setup_shell(c: &ICoreWebView2Controller, html: &'static str, bus: &Bus) -> Result<()> {
+/// `say` — каким событием приходят слова интерфейса, `back` — он упал и загружен заново
+fn setup_shell(c: &ICoreWebView2Controller, html: HSTRING, bus: &Bus, say: fn(String) -> Ev, back: impl Fn() + 'static) -> Result<()> {
     let mut tok = 0i64;
     unsafe {
         // Прозрачный фон: сквозь интерфейс видно «стекло» окна
@@ -288,11 +309,11 @@ fn setup_shell(c: &ICoreWebView2Controller, html: &'static str, bus: &Bus) -> Re
 
         // Интерфейс никуда не переходит: первая загрузка наша, остальное отменяем
         let loaded = Rc::new(Cell::new(false));
-        let (b, again) = (bus.clone(), loaded.clone());
+        let (again, page) = (loaded.clone(), html.clone());
         guard(&w, bus, move |w| {
             again.set(false);
-            let _ = w.NavigateToString(&HSTRING::from(html));
-            b.send(Ev::ShellBack);
+            let _ = w.NavigateToString(&page);
+            back();
         })?;
         w.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |_, a| {
@@ -309,14 +330,13 @@ fn setup_shell(c: &ICoreWebView2Controller, html: &'static str, bus: &Bus) -> Re
         w.add_WebMessageReceived(
             &WebMessageReceivedEventHandler::create(Box::new(move |_, a| {
                 if let Some(a) = a {
-                    b.send(Ev::Message(text(|p| a.TryGetWebMessageAsString(p))));
+                    b.send(say(text(|p| a.TryGetWebMessageAsString(p))));
                 }
                 Ok(())
             })),
             &mut tok,
         )?;
-        keys(c, bus)?;
-        w.NavigateToString(&HSTRING::from(html))
+        w.NavigateToString(&html)
     }
 }
 
@@ -526,6 +546,7 @@ fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Shortcut> {
         (0x7A, false, false, false) => Fullscreen,
         (0xBC, true, false, false) => Settings, // запятая
         (0x48, true, false, false) => History,
+        (0x1B, false, true, false) => Tasks, // Shift+Esc
         (0x4A, true, false, false) => Downloads, // J
         (0x44, true, false, false) => Bookmark,
         (0x4F, true, true, false) => Bookmarks, // O

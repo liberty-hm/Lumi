@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tao::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoop},
+    event_loop::{ControlFlow, EventLoop, EventLoopWindowTarget},
     platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
     window::{Fullscreen, Icon, ResizeDirection, Window, WindowBuilder},
 };
@@ -22,7 +22,7 @@ use windows::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
             Dwm::{DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DWMWINDOWATTRIBUTE, DwmEnableBlurBehindWindow, DwmSetWindowAttribute},
-            Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DCX_CACHE, DeleteObject, FillRect, GetDCEx, RGN_DIFF, ReleaseDC, ScreenToClient, SetWindowRgn},
+            Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint, CombineRgn, CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DCX_CACHE, DeleteObject, FillRect, GetDCEx, RGN_DIFF, ReleaseDC, ScreenToClient, SetWindowRgn},
         },
         System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW},
         UI::{
@@ -49,6 +49,8 @@ use crate::{
     rim::{self, Rim},
     settings::Settings,
     store::{SavedTab, Store},
+    fly::Fly,
+    tasks::{self, Meter},
     tools::{self, Link, What},
     webview::{self, Bus, Ev, Popup, Shortcut, flag, text},
 };
@@ -160,7 +162,9 @@ struct Fade {
     since: Instant,
 }
 
-const FADE: Duration = Duration::from_millis(180);
+const FADE: Duration = Duration::from_millis(90);
+/// Дольше уже открытую страницу не ждём: занятая скриптами может не рисовать секундами, а прежний её кадр у движка есть
+const SWITCH: u64 = 90;
 
 impl Fade {
     fn new(host: HWND, enter: bool, from: f64) -> Self {
@@ -334,10 +338,44 @@ impl Tab {
     fn views(&self) -> impl Iterator<Item = &View> {
         self.view.iter().chain(self.tools.as_ref().and_then(|t| t.view.as_ref()))
     }
+    /// Усыпляет страницу: она перестаёт тратить процессор и отдаёт память
+    fn nap(&mut self) -> bool {
+        let Some(v) = self.view.as_ref().filter(|_| !self.asleep) else { return false };
+        let done = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+        if !v.web.cast::<ICoreWebView2_3>().is_ok_and(|w| unsafe { w.TrySuspend(&done) }.is_ok()) {
+            return false;
+        }
+        self.asleep = true;
+        true
+    }
     /// Новая вкладка, в которой ещё ничего не открыто
     fn blank(&self) -> bool {
         self.url.is_empty() && self.inner()
     }
+}
+
+/// Окно диспетчера задач
+struct Solo {
+    window: Window,
+    view: Option<View>,
+}
+
+/// Его размер при открытии
+const SOLO: (f64, f64) = (600.0, 640.0);
+
+impl Solo {
+    fn fit(&self) {
+        let (size, Some(v)) = (self.window.inner_size(), &self.view) else { return };
+        if size.width > 0 && size.height > 0 {
+            let _ = unsafe { v.ctl.SetBounds(RECT { left: 0, top: 0, right: size.width as i32, bottom: size.height as i32 }) };
+        }
+    }
+}
+
+/// За какой край тянут окно
+fn side(edge: &str) -> ResizeDirection {
+    use ResizeDirection::*;
+    match edge { "n" => North, "s" => South, "e" => East, "w" => West, "ne" => NorthEast, "nw" => NorthWest, "sw" => SouthWest, _ => SouthEast }
 }
 
 struct App {
@@ -346,6 +384,14 @@ struct App {
     window: Window,
     holes: Vec<Hole>,
     rims: RefCell<Vec<Rim>>,
+    /// Скачанное летит к кнопке загрузок; до ответа интерфейса известно только, откуда
+    fly: Option<Fly>,
+    fly_from: Option<(f64, f64)>,
+    /// Диспетчер задач: замеры и когда следующий
+    meter: Meter,
+    solo: Option<Solo>,
+    want_solo: bool,
+    tasks_at: Option<Instant>,
     /// Вырез только что двигался: последний кадр ещё не показан
     rolling: bool,
     pairs: Vec<Pair>,
@@ -630,6 +676,12 @@ pub fn run(dir: PathBuf) -> ! {
         window,
         holes: vec![],
         rims: RefCell::default(),
+        fly: None,
+        fly_from: None,
+        meter: Meter::default(),
+        solo: None,
+        want_solo: false,
+        tasks_at: None,
         rolling: false,
         pairs: vec![],
         beside: None,
@@ -752,7 +804,7 @@ pub fn run(dir: PathBuf) -> ! {
     }
 
     let mut finished = false;
-    event_loop.run(move |event, _, flow| {
+    event_loop.run(move |event, target, flow| {
         // Цикл присылает события и после выхода; второе сохранение затёрло бы сессию пустым списком
         if finished {
             *flow = ControlFlow::Exit;
@@ -790,7 +842,11 @@ pub fn run(dir: PathBuf) -> ! {
                 }
                 _ => {}
             },
+            Event::WindowEvent { window_id, event, .. } if app.solo.as_ref().is_some_and(|s| s.window.id() == window_id) => app.solo_event(&event),
             _ => {}
+        }
+        if std::mem::take(&mut app.want_solo) {
+            app.open_solo(target);
         }
         app.finish_leaving();
         app.animate();
@@ -819,7 +875,8 @@ pub fn run(dir: PathBuf) -> ! {
                 .chain(app.reveal.as_ref().map(|r| r.force))
                 .chain(app.veil.filter(|_| app.below.is_none()))
                 .chain(app.tabs.iter().filter_map(|t| t.tools.as_ref()?.force))
-                .chain((app.fade.is_some() || app.tools().is_some_and(|t| t.roll.is_some()) || app.rolling || app.holes.iter().any(Hole::moving)).then(|| Instant::now() + Duration::from_millis(8)))
+                .chain(app.tasks_at)
+                .chain((app.fade.is_some() || app.fly.is_some() || app.tools().is_some_and(|t| t.roll.is_some()) || app.rolling || app.holes.iter().any(Hole::moving)).then(|| Instant::now() + Duration::from_millis(8)))
                 .min();
             *flow = ControlFlow::WaitUntil(leaving.map_or(wait, |at| at.min(wait)));
         }
@@ -1126,6 +1183,13 @@ impl App {
             Ev::Notice(s) => self.notice(&s),
             Ev::Bubble(n, say) => self.bubble_says(n, say),
             Ev::Tools(n, say) => self.tools_say(n, say),
+            Ev::SoloMade(made) => self.solo_made(made),
+            Ev::Solo(m) => {
+                if let Ok(m) = serde_json::from_str::<Value>(&m) {
+                    self.solo_says(&m);
+                }
+            }
+            Ev::Procs(list) => self.show_tasks(&list),
             Ev::Inspect(id, what) => {
                 if self.active == Some(id) {
                     self.open_tools(what);
@@ -1360,6 +1424,15 @@ impl App {
             }
             "select" => self.activate(id),
             "close" => self.close(id),
+            // Интерфейс сказал, где кнопка загрузок и какого цвета тема
+            "fly" => {
+                let n = |k: &str| m[k].as_f64().unwrap_or(0.0);
+                let k = self.window.scale_factor();
+                let rgb = |k: &str| [0, 1, 2].map(|i| m[k][i].as_u64().unwrap_or(128) as u8);
+                if let Some(from) = self.fly_from.take() {
+                    self.fly = Fly::new(hwnd(&self.window), BUBBLE_CLASS, from, (n("x") * k, n("y") * k), k, [rgb("back"), rgb("ink")]);
+                }
+            }
             "move" => {
                 let to = m["to"].as_u64().unwrap_or(0) as usize;
                 if let Some(from) = self.tabs.iter().position(|t| t.id == id) {
@@ -1662,9 +1735,7 @@ impl App {
             }
             "drag" => { let _ = self.window.drag_window(); }
             "resize" => {
-                use ResizeDirection::*;
-                let d = match arg { "n" => North, "s" => South, "e" => East, "w" => West, "ne" => NorthEast, "nw" => NorthWest, "sw" => SouthWest, _ => SouthEast };
-                let _ = self.window.drag_resize_window(d);
+                let _ = self.window.drag_resize_window(side(arg));
             }
             "min" => self.window.set_minimized(true),
             "max" => self.window.set_maximized(!self.window.is_maximized()),
@@ -1928,6 +1999,7 @@ impl App {
             Shortcut::Downloads => self.down_action(0, "list"),
             Shortcut::Settings => self.open_inner("settings"),
             Shortcut::History => self.open_inner("history"),
+            Shortcut::Tasks => self.want_solo = true,
             Shortcut::Bookmarks => self.open_inner("bookmarks"),
             Shortcut::BookmarkBar => self.message(&json!({"t": "set", "key": "bar", "value": !self.settings.on("bar")})),
             Shortcut::Bookmark => {
@@ -2099,6 +2171,7 @@ impl App {
         let title = match page {
             "settings" => "Настройки",
             "history" => "История",
+            "tasks" => return self.want_solo = true,
             "bookmarks" => "Закладки",
             "hello" => HELLO,
             _ => return,
@@ -2214,7 +2287,7 @@ impl App {
             self.reveal = Some(if fresh {
                 Reveal { tab: id, uncover: after(800), force: after(1500), last: after(6000) }
             } else {
-                Reveal { tab: id, uncover: after(800), force: after(800), last: after(800) }
+                Reveal { tab: id, uncover: after(SWITCH), force: after(SWITCH), last: after(SWITCH) }
             });
         } else if !same {
             match host {
@@ -2731,6 +2804,13 @@ impl App {
 
     /// Следующий кадр: вырезы и смена страниц
     fn animate(&mut self) {
+        if self.tasks_at.is_some_and(|at| at <= Instant::now()) {
+            self.ask_tasks();
+        }
+        if self.fly.as_ref().is_some_and(|f| !f.step()) {
+            self.fly = None;
+            self.post(json!({"t": "landed"}));
+        }
         // Страница, под которой видна ещё одна, сначала проявляется до конца
         if self.below.is_none() && self.veil.is_some_and(|at| at <= Instant::now()) {
             self.dissolve();
@@ -3749,6 +3829,7 @@ impl App {
             down::Say::New { tab, private, op } => {
                 self.downs.add(tab, op, private, &self.bus);
                 self.downs_changed();
+                self.launch();
                 self.leave_empty(tab);
             }
             down::Say::More(id) => {
@@ -3765,6 +3846,197 @@ impl App {
                 self.show_downs(false, end);
             }
         }
+    }
+
+    /// Отправляет кружок от места щелчка к кнопке загрузок
+    fn launch(&mut self) {
+        if !self.motion() || self.fullscreen || self.window.is_minimized() || self.shell_ctl.is_none() {
+            return;
+        }
+        let size = self.window.inner_size();
+        let (w, h) = (f64::from(size.width), f64::from(size.height));
+        let mut p = POINT::default();
+        let here = !in_background() && unsafe { GetCursorPos(&mut p).is_ok() && ScreenToClient(hwnd(&self.window), &mut p).as_bool() };
+        let at = (f64::from(p.x), f64::from(p.y));
+        // Файл мог начаться и без щелчка в окне
+        let inside = here && (0.0..w).contains(&at.0) && (0.0..h).contains(&at.1);
+        self.fly_from = Some(if inside { at } else { (w / 2.0, h * 0.7) });
+        self.post(json!({"t": "fly"}));
+    }
+
+    // ---- диспетчер задач
+
+    fn tasks_open(&self) -> bool {
+        self.solo.as_ref().is_some_and(|s| s.view.is_some() && !s.window.is_minimized())
+    }
+
+    /// Открывает окно диспетчера; если оно уже есть — поднимает его
+    fn open_solo(&mut self, target: &EventLoopWindowTarget<()>) {
+        if let Some(s) = &self.solo {
+            s.window.set_minimized(false);
+            if !in_background() {
+                s.window.set_focus();
+            }
+            return;
+        }
+        let Some(env) = self.env.clone() else { return };
+        let (size, scale) = (self.window.outer_size(), self.window.scale_factor());
+        let made = WindowBuilder::new()
+            .with_title("Диспетчер задач — Lumi")
+            .with_window_icon(Icon::from_resource(1, Some(PhysicalSize::new(16, 16))).ok())
+            .with_taskbar_icon(Icon::from_resource(1, Some(PhysicalSize::new(32, 32))).ok())
+            .with_window_classname("VioletTasks")
+            .with_inner_size(LogicalSize::new(SOLO.0, SOLO.1))
+            .with_min_inner_size(LogicalSize::new(440.0, 340.0))
+            .with_decorations(false)
+            .with_undecorated_shadow(true)
+            .with_transparent(true)
+            .with_background_color((0, 0, 0, 0))
+            .with_visible(false)
+            .with_focused(!in_background())
+            .build(target);
+        let Ok(window) = made else { return self.notice("Не удалось открыть диспетчер задач") };
+        glass(&window);
+        // Там, где его оставили в прошлый раз, если этот экран ещё подключён, а иначе посередине браузера
+        let kept = self.store.get("tasks_at").and_then(|s| s.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))));
+        let seen = |(x, y): (i32, i32)| unsafe { !MonitorFromPoint(POINT { x: x + 60, y: y + 20 }, MONITOR_DEFAULTTONULL).is_invalid() };
+        let (x, y) = kept.filter(|p| !self.window.is_minimized() && seen(*p)).unwrap_or_else(|| {
+            let at = self.window.outer_position().unwrap_or_default();
+            (at.x + (size.width as i32 - (SOLO.0 * scale) as i32) / 2, at.y + ((size.height as i32 - (SOLO.1 * scale) as i32) / 2).max(0))
+        });
+        if in_background() {
+            window.set_outer_position(PhysicalPosition::new(-8000, 1200));
+            unsafe { SetWindowLongPtrW(hwnd(&window), GWL_EXSTYLE, GetWindowLongPtrW(hwnd(&window), GWL_EXSTYLE) | WS_EX_NOACTIVATE.0 as isize) };
+        } else {
+            window.set_outer_position(PhysicalPosition::new(x, y));
+        }
+        if webview::create_solo(&env, hwnd(&window), SHELL_HTML, &self.bus).is_ok() {
+            self.solo = Some(Solo { window, view: None });
+        }
+    }
+
+    fn solo_made(&mut self, made: windows::core::Result<ICoreWebView2Controller>) {
+        let Ok(ctl) = made else {
+            self.solo = None;
+            return self.notice("Не удалось открыть диспетчер задач");
+        };
+        // Пока содержимое создавалось, окно могли закрыть или открыть заново
+        let mut parent = HWND::default();
+        let _ = unsafe { ctl.ParentWindow(&mut parent) };
+        match (self.solo.as_mut().filter(|s| hwnd(&s.window) == parent), unsafe { ctl.CoreWebView2() }) {
+            (Some(s), Ok(web)) => {
+                s.view = Some(View { ctl, web });
+                s.fit();
+            }
+            _ => {
+                let _ = unsafe { ctl.Close() };
+            }
+        }
+    }
+
+    fn solo_event(&mut self, event: &WindowEvent) {
+        let Some(s) = &self.solo else { return };
+        match event {
+            WindowEvent::CloseRequested => self.close_solo(),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                s.fit();
+                // Развернули обратно — замеры идут дальше
+                self.tasks_at.get_or_insert_with(Instant::now);
+            }
+            WindowEvent::Moved(_) => {
+                if let Some(v) = &s.view {
+                    let _ = unsafe { v.ctl.NotifyParentWindowPositionChanged() };
+                }
+            }
+            WindowEvent::Focused(true) => {
+                if let Some(v) = s.view.as_ref().filter(|_| !in_background()) {
+                    let _ = unsafe { v.ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Просьбы из окна диспетчера. Остального, что умеет главное окно, ему нельзя
+    fn solo_says(&mut self, m: &Value) {
+        let Some(s) = &self.solo else { return };
+        let id = m["id"].as_u64().unwrap_or(0);
+        match m["t"].as_str().unwrap_or("") {
+            "ready" => {
+                s.window.set_visible(true);
+                if let Some(v) = &s.view {
+                    let _ = unsafe { v.ctl.SetIsVisible(true) };
+                }
+                if !in_background() {
+                    s.window.set_focus();
+                }
+                self.push = true;
+                self.tasks_at = Some(Instant::now());
+            }
+            "drag" => { let _ = s.window.drag_window(); }
+            "resize" => { let _ = s.window.drag_resize_window(side(m["text"].as_str().unwrap_or(""))); }
+            "min" => s.window.set_minimized(true),
+            "quit" => self.close_solo(),
+            "close" => self.close(id),
+            "select" => {
+                self.activate(id);
+                self.unfold();
+                if !in_background() {
+                    self.window.set_focus();
+                }
+            }
+            "nap" => {
+                if self.active != Some(id) && self.beside != Some(id) {
+                    if let Some(t) = self.tab_mut(id) {
+                        t.nap();
+                    }
+                    self.push = true;
+                    self.tasks_at = Some(Instant::now() + Duration::from_millis(400));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn close_solo(&mut self) {
+        let Some(s) = self.solo.take() else { return };
+        if !in_background() && !s.window.is_minimized() && let Ok(at) = s.window.outer_position() {
+            let _ = self.store.set("tasks_at", &format!("{},{}", at.x, at.y));
+        }
+        if let Some(v) = &s.view {
+            let _ = unsafe { v.ctl.Close() };
+        }
+        self.tasks_at = None;
+    }
+
+    fn post_solo(&self, v: &Value) {
+        if let Some(v2) = self.solo.as_ref().and_then(|s| s.view.as_ref()) {
+            let _ = unsafe { v2.web.PostWebMessageAsJson(&HSTRING::from(v.to_string())) };
+        }
+    }
+
+    fn ask_tasks(&mut self) {
+        // Пока страницу диспетчера никто не видит, он ничего не тратит
+        self.tasks_at = self.tasks_open().then(|| Instant::now() + Duration::from_millis(1500));
+        if let Some(env) = self.env.as_ref().filter(|_| self.tasks_at.is_some())
+            && tasks::ask(env, &self.bus).is_err()
+        {
+            self.show_tasks(&[]);
+        }
+    }
+
+    fn show_tasks(&mut self, list: &[tasks::Proc]) {
+        if !self.tasks_open() {
+            return;
+        }
+        // Открытый код страницы — тоже расход этой вкладки
+        let tabs: Vec<(u64, u32)> = self.tabs.iter().flat_map(|t| t.views().filter_map(|v| Some((t.id, tasks::frame_id(&v.web)?)))).collect();
+        let shell: Vec<u32> = self.shell_ctl.iter().chain(self.solo.iter().filter_map(|s| s.view.as_ref())).filter_map(|s| tasks::frame_id(&s.web)).collect();
+        let mut m = self.meter.sum(list, &tabs, &shell);
+        m["t"] = "tasks".into();
+        // Переключаться можно на любую, а усыпить — только ту, которой нет на экране
+        m["here"] = json!([self.active, self.beside]);
+        self.post_solo(&m);
     }
 
     /// Вкладка, которая открылась только ради файла, больше не нужна
@@ -4161,6 +4433,9 @@ impl App {
         let zoom = self.active.and_then(|id| self.tab(id)).and_then(|t| t.view.as_ref()).map_or(100, |v| (factor(v) * 100.0).round() as i32);
         let fresh = json!({"on": update::source().is_some(), "ready": self.fresh.as_ref().map(|r| &r.version), "busy": self.looking.is_some(), "say": self.looked});
         let pairs: Vec<Value> = self.pairs.iter().map(|p| json!([p.left, p.right, p.part])).collect();
+        if self.solo.is_some() {
+            self.post_solo(&json!({"t": "state", "solid": self.solid, "settings": self.settings.json(), "tabs": self.tabs_json()}));
+        }
         self.post(json!({
             "pairs": pairs, "beside": self.beside.filter(|_| !self.fullscreen), "grab": self.grab.is_some(), "ask": ask, "zoom": zoom, "rights": self.rights, "home": self.home, "fresh": fresh, "ads": ads, "t": "state", "solid": self.solid, "dark": self.dark_on(), "lit": lit, "bright": self.lit, "otp": self.otp.names(), "passes": self.passes.names(), "pass_never": self.passes.never, "otp_lock": self.otp.lock, "otp_saved": self.otp.saved, "shop": shop, "tabs": self.tabs_json(), "active": self.active, "back": back, "forward": forward,
             "maximized": self.window.is_maximized(), "top": top, "tiles": if start { self.tiles() } else { vec![] }, "closed": closed, "bar": self.bar(), "reopen": !self.closed.is_empty(), "starred": starred,
@@ -4191,9 +4466,7 @@ impl App {
             if v.web.cast::<ICoreWebView2_8>().is_ok_and(|w| flag(|p| unsafe { w.IsDocumentPlayingAudio(p) })) {
                 continue;
             }
-            let done = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
-            if v.web.cast::<ICoreWebView2_3>().is_ok_and(|w| unsafe { w.TrySuspend(&done) }.is_ok()) {
-                t.asleep = true;
+            if t.nap() {
                 self.push = true;
             }
         }
@@ -4226,6 +4499,7 @@ impl App {
     }
 
     fn shutdown(&mut self) {
+        self.close_solo();
         self.save();
         self.downs.save(&self.store, self.settings.on("history"));
         self.window.set_visible(false);

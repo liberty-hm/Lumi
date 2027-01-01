@@ -13,6 +13,7 @@ const actions: [string, string, string, string, boolean][] = [
   ["fullscreen", "full", "Во весь экран", "F11", false],
   ["page:bookmarks", "star", "Закладки", "Ctrl Shift O", false],
   ["page:history", "clock", "История", "Ctrl H", false],
+  ["page:tasks", "pulse", "Диспетчер задач", "Shift Esc", false],
   ["page:settings", "gear", "Настройки", "Ctrl ,", false],
 ];
 

@@ -348,6 +348,7 @@ document.addEventListener("keydown", (e) => {
 $("link").onclick = () => send("copy_link");
 $("new").onclick = () => send("new");
 for (const a of ["min", "max", "quit"]) $(a).onclick = () => send(a);
+if (solo) soloWindow();
 
 // Окно двигается за любое пустое место интерфейса
 document.addEventListener("mousedown", (e) => {
@@ -359,12 +360,15 @@ document.addEventListener("mousedown", (e) => {
 
 host.addEventListener("message", (e: any) => {
   const m = e.data;
+  if (solo) return soloHears(m);
   if (m.t === "state") render(m);
   else if (m.t === "marks") gotMarks(m);
   else if (m.t === "results") results(m);
   else if (m.t === "history") visits(m);
   else if (m.t === "blocked") { shared!.ads.n = m.n; drawShield(); }
   else if (m.t === "downs") gotDowns(m);
+  else if (m.t === "fly") aimDown();
+  else if (m.t === "landed") catchDown();
   else if (m.t === "find") { if (m.next === undefined) openSeek(); else seekNext(m.next); }
   else if (m.t === "found") { if (seeking()) hits(m.n, m.at); }
   else if (m.t === "fresh") notice(`Готова новая версия Lumi: ${m.version}`, ["Обновить", () => send("update", { text: "go" })]);

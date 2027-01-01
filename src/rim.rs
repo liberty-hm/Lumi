@@ -57,38 +57,44 @@ impl Rim {
     }
 
     fn draw(&self, (w, h, skip, color): (i32, i32, i32, [u8; 3]), r: i32) -> Option<()> {
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() },
-            ..Default::default()
-        };
-        unsafe {
-            let dc = CreateCompatibleDC(None);
-            let mut bits = std::ptr::null_mut();
-            let done = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).ok().and_then(|bmp| {
-                // Новая картинка уже заполнена нулями, то есть прозрачна
-                let px = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
-                for row in 0..r {
-                    for col in 0..inset(r, row) {
-                        let a = cover(r, col, row);
-                        let [red, green, blue] = color.map(|c| (f64::from(c) * a).round() as u32);
-                        let v = ((a * 255.0).round() as u32) << 24 | red << 16 | green << 8 | blue;
-                        for line in [row, h - 1 - row].into_iter().filter(|&l| l >= skip) {
-                            px[(line * w + col) as usize] = v;
-                            px[(line * w + w - 1 - col) as usize] = v;
-                        }
+        paint(self.host, w, h, |px| {
+            for row in 0..r {
+                for col in 0..inset(r, row) {
+                    let a = cover(r, col, row);
+                    let [red, green, blue] = color.map(|c| (f64::from(c) * a).round() as u32);
+                    let v = ((a * 255.0).round() as u32) << 24 | red << 16 | green << 8 | blue;
+                    for line in [row, h - 1 - row].into_iter().filter(|&l| l >= skip) {
+                        px[(line * w + col) as usize] = v;
+                        px[(line * w + w - 1 - col) as usize] = v;
                     }
                 }
-                let old = SelectObject(dc, bmp.into());
-                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
-                let (size, from) = (SIZE { cx: w, cy: h }, POINT::default());
-                let done = UpdateLayeredWindow(self.host, None, None, Some(&size), Some(dc), Some(&from), COLORREF(0), Some(&blend), ULW_ALPHA).ok();
-                SelectObject(dc, old);
-                let _ = DeleteObject(bmp.into());
-                done
-            });
-            let _ = DeleteDC(dc);
+            }
+        })
+    }
+}
+
+/// Рисует содержимое прозрачного окошка: `fill` получает пустую картинку `w` на `h`, цвета в ней уже умножены на непрозрачность
+pub fn paint(host: HWND, w: i32, h: i32, fill: impl FnOnce(&mut [u32])) -> Option<()> {
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() },
+        ..Default::default()
+    };
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let mut bits = std::ptr::null_mut();
+        let done = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).ok().and_then(|bmp| {
+            // Новая картинка уже заполнена нулями, то есть прозрачна
+            fill(std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize));
+            let old = SelectObject(dc, bmp.into());
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
+            let (size, from) = (SIZE { cx: w, cy: h }, POINT::default());
+            let done = UpdateLayeredWindow(host, None, None, Some(&size), Some(dc), Some(&from), COLORREF(0), Some(&blend), ULW_ALPHA).ok();
+            SelectObject(dc, old);
+            let _ = DeleteObject(bmp.into());
             done
-        }
+        });
+        let _ = DeleteDC(dc);
+        done
     }
 }
 

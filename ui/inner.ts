@@ -168,6 +168,7 @@ function openMenu() {
     item("list", "Все закладки", "", () => send("page", { text: "bookmarks" })),
     item("clock", "История", "Ctrl H", () => send("page", { text: "history" })),
     item("down", "Загрузки", "Ctrl J", () => send("act", { text: "downloads" })),
+    taskItem(),
     zoomRow(page),
     el("hr"),
     item("gear", "Настройки", "Ctrl ,", () => send("page", { text: "settings" })),
@@ -384,7 +385,8 @@ function setHere(key: keyof Settings, value: unknown) {
 }
 
 /** Выбор из нескольких: подсветка переезжает к выбранному */
-function choice(key: keyof Settings, options: [string | number, string][], then = (_: string | number) => {}) {
+const choice = (key: keyof Settings, options: [string | number, string][], then = (_: string | number) => {}) => either(() => shared!.settings[key], options, (v) => { setHere(key, v); then(v); });
+function either(now: () => unknown, options: [string | number, string][], then: (v: string | number) => void) {
   const s = el("div", "seg"), pill = el("i");
   const mark = (value: unknown) => s.querySelectorAll("button").forEach((b, i) => {
     const on = options[i][0] === value;
@@ -395,11 +397,11 @@ function choice(key: keyof Settings, options: [string | number, string][], then 
   s.append(pill);
   for (const [value, name] of options) {
     const b = el("button", "", name);
-    b.onclick = () => { mark(value); setHere(key, value); then(value); };
+    b.onclick = () => { mark(value); then(value); };
     s.append(b);
   }
   // Место подсветки известно, только когда элемент на странице; оно меняется и вместе с шириной окна
-  new ResizeObserver(() => mark(shared!.settings[key])).observe(s);
+  new ResizeObserver(() => mark(now())).observe(s);
   return s;
 }
 
@@ -542,7 +544,7 @@ const sections: [string, string, string, (s: Shared) => HTMLElement[]][] = [
   ["keys", "keys", "Клавиши", () => [card(...([
     ["Новая вкладка", "Ctrl T"], ["Адресная строка", "Ctrl L"], ["Закрыть вкладку", "Ctrl W"], ["Вернуть закрытую", "Ctrl Shift T"], ["Вкладка инкогнито", "Ctrl Shift N"],
     ["Следующая вкладка", "Ctrl Tab"], ["Вкладка по номеру", "Ctrl 1…9"], ["Открыть набранное в новой вкладке", "Alt Enter"], ["Добавить закладку", "Ctrl D"], ["Все закладки", "Ctrl Shift O"], ["Панель закладок", "Ctrl Shift B"],
-    ["История", "Ctrl H"], ["Поиск на странице", "Ctrl F"], ["Масштаб", "Ctrl + −"], ["Назад и вперёд", "Alt ← →"], ["Обновить", "Ctrl R"], ["Во весь экран", "F11"], ["Настройки", "Ctrl ,"],
+    ["История", "Ctrl H"], ["Диспетчер задач", "Shift Esc"], ["Поиск на странице", "Ctrl F"], ["Масштаб", "Ctrl + −"], ["Назад и вперёд", "Alt ← →"], ["Обновить", "Ctrl R"], ["Во весь экран", "F11"], ["Настройки", "Ctrl ,"],
     ["Код страницы", "F12"], ["Код элемента: выбрать мышью", "Ctrl Shift C"], ["Консоль", "Ctrl Shift J"],
   ] as [string, string][]).map(([name, key]) => line(name, "", el("kbd", "", key))))]],
   ["about", "info", "О браузере", (g) => [card(

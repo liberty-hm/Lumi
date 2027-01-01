@@ -138,6 +138,24 @@ function drawDown(used: boolean) {
   else b.animate(wide.reverse(), { duration: 220, easing: EASE }).onfinish = () => { b.hidden = true; };
 }
 
+/** Говорит, куда лететь скачанному: середина кнопки на её будущем месте и цвета темы */
+function aimDown() {
+  const b = $("down"), grow = b.getAnimations();
+  // Кнопка могла только что появиться и ещё раздвигается: меряем её уже раскрытой
+  const at = grow.map((a) => a.currentTime);
+  grow.forEach((a) => { a.currentTime = Number(a.effect!.getComputedTiming().endTime) - 1; });
+  const r = (b.hidden ? $("more") : b).getBoundingClientRect();
+  grow.forEach((a, i) => { a.currentTime = at[i]; });
+  const pen = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true })!, css = getComputedStyle(document.documentElement);
+  const rgb = (name: string) => { pen.fillStyle = css.getPropertyValue(name).trim(); pen.fillRect(0, 0, 1, 1); return [...pen.getImageData(0, 0, 1, 1).data.slice(0, 3)]; };
+  send("fly", { x: r.x + r.width / 2, y: r.y + r.height / 2, back: rgb("--accent"), ink: rgb("--on-accent") });
+}
+
+/** Файл долетел: кнопка его ловит */
+function catchDown() {
+  if (moving()) play($("down").querySelector("svg")!, [{ transform: "none" }, { transform: "translateY(4px) scale(.8)", offset: .25 }, { transform: "translateY(-2px) scale(1.18)", offset: .6 }, { transform: "none" }], 420);
+}
+
 function gotDowns(m: { list: Down[]; open: boolean; used: boolean; end: Down | null }) {
   downs = m.list;
   drawDown(m.used);

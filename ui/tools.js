@@ -19,7 +19,20 @@
   }
   const out = window.violetOut, say = (what, more) => out("violet:" + what + (more ? " " + JSON.stringify(more) : ""));
   window.WebSocket = class {
-    constructor() { window.violetIn = (m) => this.onmessage?.({ data: m }); say("hello"); setTimeout(() => this.onopen?.({})); }
+    constructor() {
+      // Сообщений бывают тысячи: разбираем понемногу, чтобы панель успевала рисоваться
+      const queue = [], turn = new MessageChannel();
+      let at = 0, going = false;
+      const pump = () => {
+        const end = performance.now() + 8;
+        while (at < queue.length && performance.now() < end) { const m = queue[at++]; try { this.onmessage?.({ data: m }); } catch (e) { console.error(e); } }
+        if (at < queue.length) return turn.port2.postMessage(0);
+        queue.length = at = 0;
+        going = false;
+      };
+      turn.port1.onmessage = pump;
+      window.violetIn = (m) => { for (const one of m) queue.push(one); if (!going) { going = true; pump(); } };
+      say("hello"); setTimeout(() => this.onopen?.({})); }
     send(m) { out(m); }
     close() {}
   };
@@ -80,7 +93,7 @@
       const dot = document.body.appendChild(document.createElement("i"));
       dot.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;z-index:-1;pointer-events:none;will-change:transform";
       const step = (n) => requestAnimationFrame(() => { if (!n) { dot.remove(); say("ready"); return; } dot.style.transform = `translateX(${n}px)`; step(n - 1); });
-      const wait = (n) => picked() || !n ? step(6) : setTimeout(wait, 25, n - 1);
+      const wait = (n) => picked() || !n ? step(2) : setTimeout(wait, 25, n - 1);
       known.then(() => wait(32));
     });
   };

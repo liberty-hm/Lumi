@@ -1,8 +1,9 @@
 // Каскад для содержимого сайтов. Выполняется внутри страницы: до её загрузки ("open"),
 // при возвращении на вкладку ("again") и перед закрытием ("close"). Ничего в странице не меняет, только проигрывает анимацию.
-(mode) => {
+(mode, sent) => {
   try {
     if (top !== self) return;
+    const again = mode === "again";
     // Первой странице вкладки браузер шлёт скрипт дважды (см. Ev::Arrived), играем один раз
     if (mode === "open") {
       const KEY = Symbol.for("violet.cascade");
@@ -16,7 +17,8 @@
       if (told) return;
       told = true;
       // Кадр доходит до экрана позже, чем его посчитала страница: с двумя кадрами запаса изредка мелькал старый
-      let frames = 5;
+      // Возвращаясь на вкладку, старого кадра не боимся: на нём то же самое, а ждать человеку незачем
+      let frames = again ? 2 : 5;
       const wait = () => { if (--frames) requestAnimationFrame(wait); else post?.("violet:painted"); };
       // Новый документ движок выводит не сразу. Анимация трогается только вместе с первым настоящим кадром — его и ждём
       if (first) first.ready.then(() => { frames = 1; requestAnimationFrame(wait); }, () => requestAnimationFrame(wait));
@@ -28,14 +30,16 @@
       return;
     }
     const seen = new WeakSet(), skip = /^(SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE|BR|HEAD)$/;
-    const again = mode === "again", closing = mode === "close", leaving = [];
-    const [duration, step, rise] = again ? [280, 16, 12] : [420, 34, 22];
+    const closing = mode === "close", leaving = [];
+    const [duration, step, rise, late] = again ? [170, 5, 9, 60] : [280, 16, 16, 200];
     let next = 0, count = 0, visited = 0, first = null;
 
     const show = (e, now, still) => {
       if (closing) { count++; leaving.push([e, still]); return; }
-      next = Math.min(Math.max(next, now), now + 480);
-      const from = still ? { opacity: 0 } : { opacity: 0, translate: `0 ${rise}px` };
+      next = Math.min(Math.max(next, now), now + late);
+      // На открытой раньше странице всё видно сразу, блоки только подтягиваются на место
+      if (again && still) return;
+      const from = still ? { opacity: 0 } : again ? { translate: `0 ${rise}px` } : { opacity: 0, translate: `0 ${rise}px` };
       const a = e.animate([from, {}], { duration, delay: next - now, easing: "cubic-bezier(.16,.84,.24,1)", fill: "backwards" });
       first ??= a;
       next += step;
@@ -63,7 +67,11 @@
       visited = 0;
       if (document.body) for (const c of document.body.children) walk(c, performance.now());
     };
-    if (again) { painted(); return pass(); }
+    if (again) {
+      painted();
+      // Страница была занята и ответила поздно: она уже на экране, дёргать её нечего
+      return Date.now() - sent < 80 ? pass() : undefined;
+    }
     if (closing) {
       pass();
       // Обратный порядок, вниз и быстро: вкладка закроется примерно через 0,2 с
