@@ -8,6 +8,7 @@ const actions: [string, string, string, string, boolean][] = [
   ["downloads", "down", "Загрузки", "Ctrl J", false],
   ["find", "search", "Найти на странице", "Ctrl F", true],
   ["grab", "grab", "Скопировать выделением", "", true],
+  ["translate", "tongue", "Перевести", "", false],
   ["pip", "float", "Видео поверх окон", "", true],
   ["tools", "code", "Инструменты разработчика", "F12", true],
   ["fullscreen", "full", "Во весь экран", "F11", false],

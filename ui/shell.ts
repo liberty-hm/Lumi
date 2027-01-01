@@ -282,6 +282,7 @@ $("tabs").addEventListener("wheel", (e) => { $("tabs").scrollLeft += e.deltaY ||
 $("star").onclick = (e) => { e.preventDefault(); send("act", { text: "bookmark" }); };
 $("get").onclick = () => { if (menuAgain($("get"))) return; if (shopStep === "have") extMenu($("plugins")); else send("store_get"); };
 $("grab").onclick = () => { closeMenu(); send("act", { text: "grab" }); };
+$("tongue").onclick = () => { if (!menuAgain($("tongue"))) { byButton = true; send("act", { text: "translate" }); } };
 $("codes").onclick = () => { if (!menuAgain($("codes"))) send("otp"); };
 $("moon").onclick = () => { closeMenu(); send("dark"); };
 $("moon").oncontextmenu = moonMenu;
@@ -302,6 +303,7 @@ document.addEventListener("keydown", (e) => {
   if ($("menu").hidden) return;
   const all = [...$("menu").querySelectorAll<HTMLButtonElement>(".row:not(:disabled)")], i = all.indexOf(document.activeElement as HTMLButtonElement);
   if (e.key === "Escape") { closeMenu(); send("unfocus"); }
+  else if (!all.length) return;
   else if (e.key === "ArrowDown") all[(i + 1) % all.length].focus();
   else if (e.key === "ArrowUp") all[(i <= 0 ? all.length : i) - 1].focus();
   else return;

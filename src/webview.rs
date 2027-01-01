@@ -566,6 +566,12 @@ pub fn grab(web: &ICoreWebView2, id: u64, n: u64, bus: &Bus) {
     });
 }
 
+/// Переводит то, что выделено на странице; пустой ответ — ничего не выделено
+pub fn picked(web: &ICoreWebView2, id: u64, bus: &Bus) {
+    let bus = bus.clone();
+    aside(web, script(include_str!("../ui/picked.js")), move |v| bus.send(Ev::Translate(id, v["result"]["value"].as_str().unwrap_or("").to_owned())));
+}
+
 pub fn ungrab(web: &ICoreWebView2) {
     aside(web, "globalThis.lumiStop?.()".into(), |_| {});
 }

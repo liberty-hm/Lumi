@@ -873,9 +873,8 @@ impl App {
             Ev::LoginLeft(id, false) => self.offer_login(id),
             Ev::Translate(id, said) => {
                 if self.active == Some(id) {
-                    self.phrase = said.chars().take(translate::MOST).collect();
                     self.focus_shell();
-                    self.translate(None);
+                    self.translate_text(&said, None);
                 }
             }
             Ev::Grabbed(id, n, got) => {
@@ -1424,6 +1423,7 @@ impl App {
                     "find" => self.shortcut(Shortcut::Find),
                     "pip" => self.float_video(),
                     "grab" => self.grab_text(),
+                    "translate" => self.translate_page(),
                     "downloads" => self.shortcut(Shortcut::Downloads),
                     _ => {}
                 }
@@ -1471,6 +1471,13 @@ impl App {
                     let _ = self.store.set("settings", &self.settings.json().to_string());
                     self.translate(Some(to));
                 }
+            }
+            "tr_text" => {
+                let to = m["to"].as_str().filter(|to| self.settings.set("translate", (*to).into()));
+                if to.is_some() {
+                    let _ = self.store.set("settings", &self.settings.json().to_string());
+                }
+                self.translate_text(m["text"].as_str().unwrap_or(""), to);
             }
             "tr_copy" => self.copy_text(&self.translated),
             "tr_site" => {
@@ -2962,6 +2969,26 @@ impl App {
             }
             self.push = true;
         }
+    }
+
+    /// Кнопка перевода: берёт выделенное на странице, а если его нет — просит вписать текст
+    fn translate_page(&mut self) {
+        match self.active.and_then(|id| self.tab(id)).filter(|t| !t.inner() && !t.blank()).and_then(|t| Some((t.id, t.view.as_ref()?))) {
+            Some((id, v)) => webview::picked(&v.web, id, &self.bus),
+            None => {
+                self.focus_shell();
+                self.translate_text("", None);
+            }
+        }
+    }
+
+    fn translate_text(&mut self, text: &str, to: Option<&str>) {
+        self.phrase = text.trim().chars().take(translate::MOST).collect();
+        if self.phrase.is_empty() {
+            self.translating = None;
+            return self.post(json!({"t": "tr", "ask": true, "to": self.settings.str("translate")}));
+        }
+        self.translate(to);
     }
 
     /// `to` — язык выбрали сами; иначе текст, который уже на нужном языке, переведём в обратную сторону
