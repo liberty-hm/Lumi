@@ -1,12 +1,12 @@
 /** Оформление, меню и страницы самого браузера: настройки и история. */
 interface Settings {
-  theme: string; accent: string; glass: number; wallpaper: string; wall: number; motion: boolean; pages: string; engine: string; bar: boolean; float: boolean; beat: boolean; tunes: Tunes; cookies: boolean;
+  theme: string; accent: string; glass: number; wallpaper: string; wall: number; motion: boolean; pages: string; engine: string; bar: boolean; float: boolean; beat: boolean; tunes: Tunes; cookies: boolean; skips: boolean;
   passwords: boolean; update: boolean; sites: boolean; restore: boolean; history: boolean; sleep: number; tracking: string;
   ads: boolean; dark: string; dark_bright: number; dark_contrast: number; dark_sepia: number;
 }
 interface Ext { id: string; name: string; on: boolean; dir: string; store: boolean; info: { version?: string; about?: string; popup?: string; options?: string; icon?: string; name?: string; powers?: string[] } }
 interface Right { from: string; kind: number; say: string; yes: boolean }
-interface Shared { grab: boolean; passes: PassName[]; pass_never: string[]; ask: Talk | null; zoom: number; rights: Right[]; home: boolean; fresh: { on: boolean; ready: string | null; busy: boolean; say: string }; solid: boolean; ads: { n: number; here: boolean; free: string[]; ready: boolean; busy: boolean; failed: boolean; age: number | null }; settings: Settings; extensions: Ext[]; downloads: string; version: string; dark: boolean; lit: boolean; bright: string[]; otp: { id: number; issuer: string; name: string; site: string }[]; otp_lock: boolean; otp_saved: boolean }
+interface Shared { grab: boolean; passes: PassName[]; pass_never: string[]; ask: Talk | null; zoom: number; rights: Right[]; home: boolean; fresh: { on: boolean; ready: string | null; busy: boolean; say: string }; solid: boolean; ads: { n: number; cuts: number; here: boolean; free: string[]; ready: boolean; busy: boolean; failed: boolean; age: number | null }; settings: Settings; extensions: Ext[]; downloads: string; version: string; dark: boolean; lit: boolean; bright: string[]; otp: { id: number; issuer: string; name: string; site: string }[]; otp_lock: boolean; otp_saved: boolean }
 
 type Theme = [id: string, name: string, light?: boolean];
 const themes: Theme[] = [
@@ -304,15 +304,24 @@ function drawShield() {
   b.title = adsSay();
   const say = document.getElementById("adsay");
   if (say) say.textContent = adsSay();
+  const cuts = document.getElementById("cutsay");
+  if (cuts) { cuts.textContent = cutSay(); cuts.hidden = !cutSay(); }
 }
+/** Сколько в открытом ролике вставок спонсоров */
+const cutSay = () => shared!.ads.cuts ? `Спонсорских вставок: ${shared!.ads.cuts}` : "";
 function adsMenu() {
   if (!shared) return;
   const page = !!omni.active && !omni.active.inner, { ads, settings } = shared, say = el("div", "say", adsSay()), all = el("div", "extra");
   say.id = "adsay";
   const label = item("noads", "Блокировать рекламу", "", () => set("ads", !settings.ads));
   all.append(label, toggle("Блокировать рекламу", settings.ads, (v) => { set("ads", v); }));
+  const cuts = el("div", "say dim", cutSay()), skip = el("div", "extra");
+  cuts.id = "cutsay";
+  cuts.hidden = !cutSay();
+  skip.append(item("next", "Пропускать спонсоров", "", () => set("skips", !settings.skips)), toggle("Пропускать рекламу в роликах", settings.skips, (v) => { set("skips", v); }));
+  skip.title = "Вставки спонсоров, о которых говорит сам автор ролика на YouTube";
   popMenu($("shield"), [
-    say, el("hr"), all,
+    say, cuts, el("hr"), all, skip,
     item("shield", page && ads.here ? "Снова блокировать на этом сайте" : "Разрешить на этом сайте", "", adsSite, !page || !settings.ads),
     el("hr"),
     item("gear", "Настройки рекламы", "", () => openSection("ads")),
@@ -479,13 +488,14 @@ const sections: [string, string, string, (s: Shared) => HTMLElement[]][] = [
       card(
         line("Блокировать рекламу", "Баннеры, ролики, рекламные окна и слежка. Открытые страницы изменятся после обновления", toggle("Блокировать рекламу", g.settings.ads, (v) => set("ads", v))),
         line("Убирать окна про cookies", "Просто прячет их. Lumi ничего не принимает за тебя", toggle("Убирать окна про cookies", g.settings.cookies, (v) => setHere("cookies", v))),
+        line("Пропускать рекламу в роликах", "Место на YouTube, где автор рассказывает о спонсоре, перемотается само. Метки ставят зрители, поэтому есть они не везде", toggle("Пропускать рекламу в роликах", g.settings.skips, (v) => setHere("skips", v))),
         line("Списки рекламы", s.failed && !s.busy ? `${age}. В последний раз скачалось не всё` : `${age}. Обновляются сами раз в сутки`, b),
       ),
       el("h2", "", "Разрешена на сайтах"),
       s.free.length
         ? card(...s.free.map((h) => line(h, "", button("Убрать", () => send("ads_site", { text: h, on: false })))))
         : card(el("div", "empty", "Если сайт сломался или его хочется поддержать, открой его и щёлкни по щиту вверху")),
-      card(el("div", "empty", "Списки: EasyList, EasyPrivacy, EasyList Cookie, RU AdList и uBlock Origin. Движок — adblock-rust из браузера Brave.")),
+      card(el("div", "empty", "Списки: EasyList, EasyPrivacy, EasyList Cookie, RU AdList и uBlock Origin. Движок — adblock-rust из браузера Brave. Метки вставок в роликах: SponsorBlock, sponsor.ajay.app (CC BY-NC-SA 4.0).")),
     ];
   }],
   ["pass", "lock", "Пароли", passSettings],
@@ -544,7 +554,7 @@ const sections: [string, string, string, (s: Shared) => HTMLElement[]][] = [
 ];
 
 /** Всё, от чего зависит вид страницы настроек; тему и цвет отмечает markLook без перерисовки */
-const settingsKey = () => JSON.stringify([section, { ...shared!.settings, theme: 0, accent: 0, tunes: 0 }, shared!.extensions, shared!.downloads, shared!.bright, { ...shared!.ads, n: 0, here: false }, shared!.otp, shared!.otp_lock, shared!.otp_saved, shared!.passes, shared!.pass_never, shared!.rights, shared!.home, shared!.fresh]);
+const settingsKey = () => JSON.stringify([section, { ...shared!.settings, theme: 0, accent: 0, tunes: 0 }, shared!.extensions, shared!.downloads, shared!.bright, { ...shared!.ads, n: 0, cuts: 0, here: false }, shared!.otp, shared!.otp_lock, shared!.otp_saved, shared!.passes, shared!.pass_never, shared!.rights, shared!.home, shared!.fresh]);
 
 function drawSettings() {
   if (!shared) return;

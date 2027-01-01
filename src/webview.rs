@@ -628,6 +628,12 @@ pub fn ungrab(web: &ICoreWebView2) {
     aside(web, "globalThis.lumiStop?.()".into(), |_| {});
 }
 
+/// Перематывать в ролике `video` эти вставки; пустой список отменяет прежние
+pub fn skip(web: &ICoreWebView2, cuts: &[crate::skip::Cut], video: &str, look: &serde_json::Value, motion: bool) {
+    use serde_json::json;
+    aside(web, format!("({})({}, {}, {look}, {motion})", script(include_str!("../ui/skip.js")).trim(), json!(cuts), json!(video)), |_| {});
+}
+
 /// Окно, которое открыл сайт: на первой его странице подключённых скриптов нет и сообщения оттуда не приходят.
 /// Поэтому скрипт запускаем сами, а его сообщения забираем по одному. Странице всё это не видно
 pub fn listen(web: &ICoreWebView2, id: u64, bus: &Bus) {

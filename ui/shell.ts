@@ -10,6 +10,28 @@ let dragged = 0;
 let loading = false;
 let starred = false;
 
+// ---- значок сайта рядом с адресом копирует ссылку
+let linked = 0, linkShown = "";
+function drawLink(tab: Tab | null | undefined, switched: boolean) {
+  const b = $("link"), page = !!tab && !tab.inner;
+  if (switched && linked) { clearTimeout(linked); linked = 0; $("where").classList.remove("said"); }
+  b.classList.toggle("off", !page);
+  b.inert = !page;
+  // Уходя, кнопка сворачивается с прежним значком
+  const key = linked ? "ok" : page ? tab.icon || tab.url.split("/")[2] : linkShown;
+  if (key === linkShown) return;
+  const first = !linkShown;
+  linkShown = key;
+  b.replaceChildren(linked ? svg("check") : siteIcon(tab!.url, tab!.icon));
+  if (!first) swapIn(b.firstElementChild!);
+}
+function linkCopied() {
+  const where = $("where"), put = (text: string) => { where.textContent = text; where.classList.toggle("said", !!linked); swapIn(where); drawLink(omni.active, false); };
+  clearTimeout(linked);
+  linked = window.setTimeout(() => { linked = 0; if (omni.active && !omni.active.inner) put(site(omni.active.url)); }, 1600);
+  put("Скопировано");
+}
+
 function makeRow(id: number): HTMLElement {
   const row = el("div", "tab");
   row.tabIndex = 0;
@@ -138,11 +160,12 @@ function render(s: State & Shared) {
   drawShield();
   icon("max", s.maximized ? "restore" : "max");
 
+  drawLink(tab, switched);
   const where = $("where"), said = where.textContent;
   const page = tab && !tab.inner;
   urlField.placeholder = page ? "" : tab?.private ? "Инкогнито" : "Адрес или запрос";
   if (page) {
-    where.textContent = site(tab.url);
+    where.textContent = linked ? "Скопировано" : site(tab.url);
     $("address").title = tab.url;
   } else {
     where.textContent = $("address").title = "";
@@ -322,6 +345,7 @@ document.addEventListener("keydown", (e) => {
   else return;
   e.preventDefault();
 });
+$("link").onclick = () => send("copy_link");
 $("new").onclick = () => send("new");
 for (const a of ["min", "max", "quit"]) $(a).onclick = () => send(a);
 
@@ -347,6 +371,7 @@ host.addEventListener("message", (e: any) => {
   else if (m.t === "stay") stayMenu(m.n);
   else if (m.t === "bye") windowCloses();
   else if (m.t === "notice") notice(m.text);
+  else if (m.t === "linked") linkCopied();
   else if (m.t === "otp") gotCodes(m);
   else if (m.t === "play") gotPlay(m);
   else if (m.t === "art") gotArt(m);

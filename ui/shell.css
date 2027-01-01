@@ -38,6 +38,13 @@ body { grid-template-columns: minmax(0, 1fr);
 #star.on svg { fill: currentColor; }
 #address:focus-within #star, #address.typed #star, #star[hidden] { display: none; }
 
+/* Значок сайта: копирует адрес. Без сайта сворачивается, чтобы вкладки не прыгали */
+#guide #link { overflow: hidden; transition: width var(--spring), margin var(--spring), opacity .2s, transform var(--spring), background .15s; }
+#guide #link.off { width: 0; margin-left: -2px; opacity: 0; }
+#link svg { color: var(--accent); }
+#where { transition: color .2s; }
+#where.said { color: var(--accent); }
+
 /* Вкладки */
 #dock { flex: 0 1 auto; min-width: 0; }
 #tabs { display: flex; gap: 2px; min-width: 0; overflow: auto hidden; scrollbar-width: none; border-radius: 12px; }

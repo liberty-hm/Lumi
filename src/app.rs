@@ -41,7 +41,7 @@ use crate::{
     crx::{self, Pack},
     dark::{self, Styles},
     down::{self, Downs},
-    find, float, home, sound, translate, update,
+    find, float, home, skip::{self, Skips}, sound, translate, update,
     fatal, input, warn,
     otp::{self, Otp},
     pass::{Offer, Passes, Typed},
@@ -311,6 +311,8 @@ struct Tab {
     back: bool,
     /// Скрипт паролей ещё не подключён
     bare: bool,
+    /// Открытый ролик YouTube и вставки спонсоров в нём
+    clip: (Option<String>, Vec<skip::Cut>),
     /// Сколько сообщений показала эта страница и велено ли их больше не показывать
     talks: u32,
     /// Введённое в форму входа: сохраним, если вход удастся. Имя сайт мог спросить на отдельном шаге
@@ -384,6 +386,7 @@ struct App {
     phrase: String,
     translated: String,
     translating: Option<Receiver<Option<translate::Done>>>,
+    skips: Skips,
     /// Сайт, чью страницу сняли, чтобы найти QR
     otp_from: String,
     /// Вкладка, содержимое которой доигрывает уход, и время, когда её закрыть
@@ -651,6 +654,7 @@ pub fn run(dir: PathBuf) -> ! {
         phrase: String::new(),
         translated: String::new(),
         translating: None,
+        skips: Skips::new(),
         otp_from: String::new(),
         closing: None,
         bubble: None,
@@ -843,6 +847,13 @@ impl App {
     fn drain(&mut self) {
         self.fetched();
         self.translation_came();
+        for (id, video, cuts) in self.skips.came() {
+            if let Some(t) = self.tab_mut(id).filter(|t| t.clip.0.as_ref() == Some(&video)) {
+                t.clip.1 = cuts;
+                self.push = true;
+                self.cut_clip(id);
+            }
+        }
         self.arts_came();
         match self.otp.answer() {
             Some(Ok(then)) => self.message(&then),
@@ -1121,6 +1132,9 @@ impl App {
                 }
             }
             Ev::Content(id) => {
+                if self.tab(id).is_some_and(|t| !t.clip.1.is_empty()) {
+                    self.cut_clip(id);
+                }
                 // В окне, которое открыл сайт, подключённых скриптов на первой странице нет, а входят как раз там
                 let bus = self.bus.clone();
                 if let Some(t) = self.tab_mut(id).filter(|t| t.bare && t.url.starts_with("http")) {
@@ -1470,6 +1484,11 @@ impl App {
                     if m["key"] == "cookies" {
                         self.ads.calm(self.settings.on("cookies"), &self.bus, !in_background());
                     }
+                    if m["key"] == "skips" {
+                        for id in self.tabs.iter().map(|t| t.id).collect::<Vec<_>>() {
+                            self.watch_clip(id);
+                        }
+                    }
                     if m["key"] == "bar" {
                         self.layout();
                     }
@@ -1690,6 +1709,11 @@ impl App {
                 ]}));
             }
             "copy" => self.copy_text(arg),
+            "copy_link" => {
+                let Some(url) = self.active.and_then(|id| self.tab(id)).filter(|t| !t.inner()).map(|t| t.url.clone()) else { return };
+                let done = if in_background() { self.post(json!({"t": "copied", "text": url})); true } else { otp::copy(hwnd(&self.window), &url, false) };
+                if done { self.post(json!({"t": "linked"})) } else { self.notice("Буфер обмена занят другой программой, попробуй ещё раз") }
+            }
             "pic_copy" => {
                 let (png, dib) = (otp::unbase64(arg).unwrap_or_default(), otp::unbase64(m["dib"].as_str().unwrap_or("")).unwrap_or_default());
                 let done = if in_background() { self.post(json!({"t": "copied", "png": png.len(), "dib": dib.len()})); true } else { otp::copy_picture(hwnd(&self.window), &png, &dib) };
@@ -2023,6 +2047,7 @@ impl App {
             opener: None,
             back: false,
             bare: false,
+            clip: Default::default(),
             talks: 0,
             typed: None,
             named: Default::default(),
@@ -2472,6 +2497,33 @@ impl App {
         }
         self.push = true;
         self.touch();
+        self.watch_clip(id);
+    }
+
+    /// Узнаёт о вставках спонсоров, если на вкладке открыли другой ролик
+    fn watch_clip(&mut self, id: u64) {
+        let on = self.settings.on("skips");
+        let Some(t) = self.tab(id) else { return };
+        let video = if on && !self.ads.allowed(&t.url, t.private) { skip::video(&t.url) } else { None };
+        if t.clip.0 == video {
+            return;
+        }
+        let had = !t.clip.1.is_empty();
+        if let Some(t) = self.tab_mut(id) {
+            t.clip = (video.clone(), vec![]);
+        }
+        if had {
+            self.cut_clip(id);
+        }
+        if let Some(video) = video {
+            self.skips.ask(id, video, !in_background(), self.bus.waker());
+        }
+    }
+
+    fn cut_clip(&self, id: u64) {
+        if let Some((t, v)) = self.tab(id).and_then(|t| Some((t, t.view.as_ref()?))) {
+            webview::skip(&v.web, &t.clip.1, t.clip.0.as_deref().unwrap_or(""), &self.look, self.motion());
+        }
     }
 
     /// Закрывает вкладку, если на ней не остался недописанный текст
@@ -4092,7 +4144,7 @@ impl App {
             json!({"id": id, "step": step})
         });
         let ads = json!({
-            "n": self.active.map_or(0, |id| self.ads.blocked(id)), "here": here, "free": self.ads.free(),
+            "n": self.active.map_or(0, |id| self.ads.blocked(id)), "here": here, "cuts": self.active.and_then(|id| self.tab(id)).map_or(0, |t| t.clip.1.len()), "free": self.ads.free(),
             "ready": self.ads.ready(), "busy": self.ads.busy.get(), "failed": self.ads.failed.get(), "age": self.ads.updated().map(|a| a.as_secs() / 3600),
         });
         let draft = self.drafts.iter().find(|d| Some(d.1) == self.active).and_then(|d| {
