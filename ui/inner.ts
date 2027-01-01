@@ -8,7 +8,30 @@ interface Ext { id: string; name: string; on: boolean; dir: string; store: boole
 interface Right { from: string; kind: number; say: string; yes: boolean }
 interface Shared { grab: boolean; passes: PassName[]; pass_never: string[]; ask: Talk | null; zoom: number; rights: Right[]; home: boolean; fresh: { on: boolean; ready: string | null; busy: boolean; say: string }; solid: boolean; ads: { n: number; here: boolean; free: string[]; ready: boolean; busy: boolean; failed: boolean; age: number | null }; settings: Settings; extensions: Ext[]; downloads: string; version: string; dark: boolean; lit: boolean; bright: string[]; otp: { id: number; issuer: string; name: string; site: string }[]; otp_lock: boolean; otp_saved: boolean }
 
-const themes: [string, string][] = [["violet", "Фиолетовая"], ["midnight", "Полночь"], ["forest", "Лес"], ["rose", "Роза"], ["graphite", "Графит"], ["light", "Светлая"]];
+type Theme = [id: string, name: string, light?: boolean];
+const themes: Theme[] = [
+  ["violet", "Фиолетовая"], ["aurora", "Северное сияние"], ["neon", "Неон"], ["ember", "Закат"], ["abyss", "Глубина"], ["cherry", "Вишня"], ["onyx", "Оникс"],
+  ["midnight", "Полночь"], ["forest", "Лес"], ["rose", "Роза"], ["graphite", "Графит"],
+  ["light", "Светлая", true], ["cream", "Капучино", true], ["sakura", "Сакура", true], ["sky", "Утро", true], ["matcha", "Матча", true],
+];
+const toneOf = (id: string) => themes.find((t) => t[0] === id)?.[2] ? "light" : "dark";
+
+/** Карточки тем: каждая нарисована своими цветами */
+function themePicks(list: Theme[], wide = 4) {
+  const grid = el("div", "themes");
+  grid.style.setProperty("--cols", String(wide));
+  for (const [id, name] of list) {
+    const b = el("button", "theme"), mini = el("div", "mini");
+    mini.dataset.theme = id;
+    mini.dataset.tone = toneOf(id);
+    mini.append(el("i"), el("u"), el("u"));
+    b.append(mini, el("span", "", name));
+    b.dataset.id = id;
+    b.onclick = () => set("theme", id);
+    grid.append(b);
+  }
+  return grid;
+}
 const engines: [string, string][] = [["google", "Google"], ["yandex", "Яндекс"], ["duckduckgo", "DuckDuckGo"], ["bing", "Bing"]];
 const engineName = () => engines.find(([id]) => id === shared?.settings.engine)?.[1] ?? "Google";
 
@@ -33,12 +56,16 @@ function dress(s: Settings, live = false) {
 function wear(s: Settings) {
   const root = document.documentElement;
   root.dataset.theme = s.theme;
+  root.dataset.tone = toneOf(s.theme);
   if (s.accent) {
     root.style.setProperty("--accent", s.accent);
+    root.style.setProperty("--accent2", s.accent);
+    // Пятна обоев тоже пойдут от своего цвета, а не от темы
+    for (const n of [1, 2, 3, 4]) root.style.setProperty(`--w${n}`, "initial");
     // Подпись на акценте: тёмная на светлом цвете, белая на тёмном
     const [r, g, b] = [1, 3, 5].map((i) => parseInt(s.accent.slice(i, i + 2), 16));
     root.style.setProperty("--on-accent", r * .299 + g * .587 + b * .114 > 150 ? "#14101f" : "#fff");
-  } else for (const p of ["--accent", "--on-accent"]) root.style.removeProperty(p);
+  } else for (const p of ["--accent", "--accent2", "--on-accent", "--w1", "--w2", "--w3", "--w4"]) root.style.removeProperty(p);
   // Где Windows не умеет размывать фон, окно непрозрачно
   root.style.setProperty("--glass", String(shared?.solid ? 1.04 : s.glass / 100));
   root.classList.toggle("still", !s.motion);
@@ -51,7 +78,7 @@ let told = "";
 /** Цвета для инструментов разработчика: их страница рисуется отдельно от окна */
 function tellLook(s: Settings) {
   const css = getComputedStyle(document.documentElement), get = (n: string) => css.getPropertyValue(n).trim();
-  const look = { light: s.theme === "light", pop: get("--pop"), popline: get("--popline"), ink: get("--ink"), dim: get("--dim"), accent: get("--accent"), on: get("--on-accent") };
+  const look = { light: toneOf(s.theme) === "light", pop: get("--pop"), popline: get("--popline"), ink: get("--ink"), dim: get("--dim"), accent: get("--accent"), on: get("--on-accent") };
   if (told !== (told = JSON.stringify(look))) send("look", { look });
 }
 
@@ -118,7 +145,7 @@ function openMenu() {
   const dots = el("div", "dots");
   for (const [id, name] of themes) {
     const d = el("button", `dot${id === s.settings.theme ? " on" : ""}`);
-    d.dataset.theme = id;
+    d.dataset.theme = id; d.dataset.tone = toneOf(id);
     d.title = name;
     d.setAttribute("aria-label", `Тема «${name}»`);
     d.onclick = () => set("theme", id);
@@ -410,24 +437,11 @@ function risky(text: string, run: () => void) {
 
 const sections: [string, string, string, (s: Shared) => HTMLElement[]][] = [
   ["look", "palette", "Оформление", ({ settings: s }) => {
-    const grid = el("div", "themes");
-    for (const [id, name] of themes) {
-      const b = el("button", "theme"), mini = el("div", "mini");
-      mini.dataset.theme = id;
-      mini.append(el("i"), el("u"), el("u"));
-      b.append(mini, el("span", "", name));
-      b.dataset.id = id;
-      b.onclick = () => set("theme", id);
-      grid.append(b);
-    }
     const glass = slider("Плотность стекла", 60, 100, 2, s.glass, (v) => dress({ ...shared!.settings, glass: v }, true), (v) => setHere("glass", v));
     const wall = slider("Яркость обоев", 20, 100, 5, s.wall, (v) => dress({ ...shared!.settings, wall: v }, true), (v) => setHere("wall", v));
-    const bright = fold(line("Яркость обоев", "", wall), s.wallpaper !== "none");
+    const bright = fold(line("Яркость обоев", "", wall), !["none", "glow"].includes(s.wallpaper));
     const sites = fold(line("Анимация сайтов", "Содержимое сайтов появляется по очереди, пока страница открывается", toggle("Анимация сайтов", s.sites, (v) => setHere("sites", v))), s.motion);
-    return [grid, el("h2", "", "Обои"), card(
-      line("Рисунок", "Виден на стартовом экране, в настройках и истории", choice("wallpaper", [["doodles", "Дудлы"], ["none", "Без обоев"]], (v) => bright.put(v !== "none"))),
-      bright.f,
-    ), el("h2", "", "Детали"), card(
+    return [el("h2", "", "Тёмные темы"), themePicks(themes.filter((t) => !t[2])), el("h2", "", "Светлые темы"), themePicks(themes.filter((t) => t[2]), 5), el("h2", "", "Обои"), wallPicks(bright.put), card(bright.f), el("h2", "", "Детали"), card(
       ...accentLines(s),
       ...(shared!.solid ? [] : [line("Плотность стекла", "Левее — сильнее просвечивает рабочий стол", glass)]),
       line("Анимация", "Вкладки, меню и страницы браузера", toggle("Анимация", s.motion, (v) => { setHere("motion", v); dress(shared!.settings, true); sites.put(v); })),

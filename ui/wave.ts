@@ -21,7 +21,7 @@ function gotSound(m: { bands: number[] }) { heard = m.bands; heardAt = performan
 /** Цвета значка, уже подогнанные под тему: холст не понимает переменных CSS */
 function waveColors(row: HTMLElement): string[] {
   const list: Tone[] = JSON.parse(row.dataset.tones || "[]"), root = getComputedStyle(document.documentElement);
-  if (!list.length) return [getComputedStyle(row).color];
+  if (!list.length) return ["--accent", "--accent2"].map((p) => root.getPropertyValue(p).trim());
   const [lo, hi] = ["--tone-min", "--tone-max"].map((p) => parseFloat(root.getPropertyValue(p)));
   return list.map(([h, s, l]) => `hsl(${h.toFixed()} ${(s * 100).toFixed()}% ${Math.min(hi, Math.max(lo, l * 100))}%)`);
 }

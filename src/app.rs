@@ -3353,7 +3353,7 @@ impl App {
     fn apply_settings(&mut self) {
         let secs = std::env::var("VIOLET_SLEEP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(self.settings.num("sleep") * 60);
         self.sleep_after = (secs > 0).then(|| Duration::from_secs(secs));
-        let dark = i32::from(self.settings.str("theme") != "light");
+        let dark = i32::from(!self.settings.light());
         unsafe {
             let _ = DwmSetWindowAttribute(hwnd(&self.window), DWMWINDOWATTRIBUTE(20), (&raw const dark).cast(), 4);
         }

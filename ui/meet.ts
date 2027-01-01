@@ -1,44 +1,18 @@
 /** Знакомство: четыре коротких шага при первом запуске. Всё выбранное видно сразу на самом окне. */
 let step = 0, helloHome = false;
 
-/** Обои на выбор: на образце — те же рисунки, что и на окне */
-function wallPicks() {
-  const grid = el("div", "themes two");
-  for (const [id, name] of [["doodles", "Дудлы"], ["none", "Без рисунка"]]) {
-    const b = el("button", "theme"), mini = el("div", "mini wide");
-    b.dataset.wall = id;
-    if (id === "doodles") mini.innerHTML = [5, 9, 3, 7, 10, 1, 17, 0].map((n, i) => `<svg viewBox="-24 -24 48 48" style="rotate:${i % 2 ? 12 : -10}deg">${doodles[n][1]}</svg>`).join("");
-    b.append(mini, el("span", "", name));
-    b.onclick = () => { set("wallpaper", id); picked?.(id !== "none"); };
-    grid.append(b);
-  }
-  return grid;
-}
-let picked: ((on: boolean) => void) | null = null;
-
 const homeLine = (g: Shared) => g.home
   ? line("Lumi — браузер по умолчанию", "Ссылки из почты и мессенджеров откроются здесь", svgSpan("check"))
   : line("Сделать браузером по умолчанию", "Откроются параметры Windows: нажми там «По умолчанию» и вернись сюда", button("Выбрать Lumi", () => send("home"), "main"));
 
 const steps: [title: string, about: string, draw: (g: Shared) => HTMLElement[]][] = [
   ["Привет! Это Lumi", "Несколько быстрых вопросов, и можно пользоваться. Потом всё это меняется в настройках.", () => {
-    const grid = el("div", "themes");
-    for (const [id, name] of themes) {
-      const b = el("button", "theme"), mini = el("div", "mini");
-      mini.dataset.theme = id;
-      mini.append(el("i"), el("u"), el("u"));
-      b.append(mini, el("span", "", name));
-      b.dataset.id = id;
-      b.onclick = () => set("theme", id);
-      grid.append(b);
-    }
-    return [grid];
+    return [themePicks(themes.filter(([id]) => !["midnight", "forest", "rose", "graphite"].includes(id)))];
   }],
   ["Выбери фон", "Он виден на стартовом экране и в настройках.", ({ settings: s }) => {
-    const wall = fold(line("Яркость рисунка", "", slider("Яркость рисунка", 20, 100, 5, s.wall, (v) => dress({ ...shared!.settings, wall: v }, true), (v) => setHere("wall", v))), s.wallpaper !== "none");
-    picked = wall.put;
+    const wall = fold(line("Яркость рисунка", "", slider("Яркость рисунка", 20, 100, 5, s.wall, (v) => dress({ ...shared!.settings, wall: v }, true), (v) => setHere("wall", v))), !["none", "glow"].includes(s.wallpaper));
     const glass = shared!.solid ? [] : [line("Плотность стекла", "Левее — сильнее просвечивает рабочий стол", slider("Плотность стекла", 60, 100, 2, s.glass, (v) => dress({ ...shared!.settings, glass: v }, true), (v) => setHere("glass", v)))];
-    return [wallPicks(), card(...glass, wall.f)];
+    return [wallPicks(wall.put, walls.filter(([id]) => id !== "glow")), card(...glass, wall.f)];
   }],
   ["Как тебе удобнее", "Готовые ответы подойдут почти всем.", ({ settings: s }) => [card(
     line("Поиск", "Куда уходят запросы из адресной строки", choice("engine", engines)),

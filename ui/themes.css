@@ -1,20 +1,85 @@
 /* Темы. Атрибут data-theme стоит на <html>, а в настройках — ещё и на карточках-образцах.
-   bg — фон окна поверх стекла, isl — островки, pop — непрозрачный фон меню и подсказок. */
+   bg — фон окна поверх стекла, isl — островки, pop — непрозрачный фон меню и подсказок (сверху pop, снизу pop2);
+   pop и popline пишутся через rgb(): их читает и src/rim.rs.
+   accent2 — второй цвет: вместе с accent даёт градиент кнопок, ползунков и плеера. w1–w4 — пятна обоев, aura — сила света у верхнего края.
+   Светлые темы отмечены ещё и data-tone=light. */
 :root, [data-theme] {
   color-scheme: dark;
   --ink: #f4f2fb; --dim: #b7b3c9; --faint: #928ea8;
   --line: rgb(255 255 255 / .09); --lift: rgb(255 255 255 / .08); --lift2: rgb(255 255 255 / .15);
   --amber: #f6b73c; --on-accent: #fff; --tone-min: 55%; --tone-max: 70%;
+  --accent2: var(--accent); --pop2: var(--pop); --aura: 0%;
+  --grad: linear-gradient(100deg, var(--accent), var(--accent2));
 }
 :root, [data-theme=violet] { --bg1: 34 25 68; --bg2: 17 13 34; --isl1: rgb(20 16 38 / .62); --isl2: rgb(11 9 22 / .70); --pop: rgb(24 19 42); --popline: rgb(74 66 108); --accent: #8b7cff; }
 [data-theme=midnight] { --bg1: 16 34 66; --bg2: 8 15 32; --isl1: rgb(11 22 44 / .62); --isl2: rgb(6 11 24 / .70); --pop: rgb(14 24 44); --popline: rgb(52 78 118); --accent: #4d9fff; }
 [data-theme=forest] { --bg1: 18 50 42; --bg2: 8 24 21; --isl1: rgb(11 32 27 / .62); --isl2: rgb(5 16 14 / .70); --pop: rgb(13 33 28); --popline: rgb(48 96 82); --accent: #2fbf8f; --on-accent: #04150f; }
 [data-theme=rose] { --bg1: 66 22 46; --bg2: 32 11 24; --isl1: rgb(42 14 30 / .62); --isl2: rgb(21 7 15 / .70); --pop: rgb(43 17 32); --popline: rgb(118 58 88); --accent: #ff6b9d; --on-accent: #2a0614; }
 [data-theme=graphite] { --bg1: 42 43 47; --bg2: 22 23 25; --isl1: rgb(26 27 30 / .66); --isl2: rgb(15 16 18 / .74); --pop: rgb(31 32 35); --popline: rgb(84 86 92); --accent: #a9b4c6; --on-accent: #15181d; --amber: #e8e8ea; }
-[data-theme=light] {
+[data-tone=light] {
   color-scheme: light;
   --ink: #1d1930; --dim: #57526c; --faint: #6f6a84;
   --line: rgb(30 20 70 / .12); --lift: rgb(30 20 70 / .07); --lift2: rgb(30 20 70 / .13);
-  --bg1: 232 228 248; --bg2: 246 245 252; --isl1: rgb(255 255 255 / .78); --isl2: rgb(255 255 255 / .62);
-  --pop: rgb(252 251 255); --popline: rgb(196 190 218); --accent: #6a56f0; --amber: #dc8a00; --tone-min: 38%; --tone-max: 50%;
+  --amber: #dc8a00; --tone-min: 38%; --tone-max: 50%;
+}
+[data-theme=light] { --bg1: 232 228 248; --bg2: 246 245 252; --isl1: rgb(255 255 255 / .78); --isl2: rgb(255 255 255 / .62); --pop: rgb(252 251 255); --popline: rgb(196 190 218); --accent: #6a56f0; }
+[data-theme=aurora] {
+  --bg1: 13 47 61; --bg2: 10 16 34; --isl1: rgb(8 26 38 / 0.66); --isl2: rgb(5 12 24 / 0.74); --pop: rgb(11 27 39); --pop2: rgb(16 32 58); --popline: rgb(43 90 104);
+  --accent: #4df0b4; --accent2: #5fc4ff; --on-accent: #03211a; --ink: #ecfbf7; --dim: #a5c4c6; --faint: #7f9fa6; --amber: #ffe08a;
+  --line: rgb(77 240 180 / 0.16); --lift: rgb(236 251 247 / 0.08); --lift2: rgb(236 251 247 / 0.15);
+  --w1: #0fa98a; --w2: #3567d8; --w3: #7a3fd0; --w4: #14b8a0; --aura: 30%;
+}
+[data-theme=neon] {
+  --bg1: 58 15 86; --bg2: 13 10 36; --isl1: rgb(29 11 54 / 0.66); --isl2: rgb(14 7 32 / 0.74); --pop: rgb(28 15 54); --pop2: rgb(38 15 60); --popline: rgb(106 51 144);
+  --accent: #ff5fb0; --accent2: #ffa25f; --on-accent: #2a0518; --ink: #fdf0ff; --dim: #c8afdb; --faint: #a189b8; --amber: #3fe3ff;
+  --line: rgb(255 95 176 / 0.16); --lift: rgb(253 240 255 / 0.08); --lift2: rgb(253 240 255 / 0.15);
+  --w1: #e0348f; --w2: #1aa6d8; --w3: #7a2be0; --w4: #ff7a4a; --aura: 30%;
+}
+[data-theme=ember] {
+  --bg1: 69 32 28; --bg2: 22 13 18; --isl1: rgb(42 19 19 / 0.66); --isl2: rgb(22 10 12 / 0.74); --pop: rgb(40 20 22); --pop2: rgb(52 26 22); --popline: rgb(124 64 56);
+  --accent: #ff8b4d; --accent2: #ffc14d; --on-accent: #2c1000; --ink: #fff3ea; --dim: #d3b3a6; --faint: #ad8d82; --amber: #ffd166;
+  --line: rgb(255 139 77 / 0.16); --lift: rgb(255 243 234 / 0.08); --lift2: rgb(255 243 234 / 0.15);
+  --w1: #e0562a; --w2: #b8265a; --w3: #e89a2c; --w4: #7a2450; --aura: 30%;
+}
+[data-theme=abyss] {
+  --bg1: 6 41 74; --bg2: 3 10 24; --isl1: rgb(5 26 48 / 0.66); --isl2: rgb(3 12 26 / 0.74); --pop: rgb(7 26 46); --pop2: rgb(6 36 54); --popline: rgb(29 82 114);
+  --accent: #22dbe6; --accent2: #4da6ff; --on-accent: #00222b; --ink: #e9faff; --dim: #9dbdd0; --faint: #789bb0; --amber: #9dffdc;
+  --line: rgb(34 219 230 / 0.16); --lift: rgb(233 250 255 / 0.08); --lift2: rgb(233 250 255 / 0.15);
+  --w1: #0a8fb0; --w2: #1550c8; --w3: #06b0a0; --w4: #2a2fa8; --aura: 30%;
+}
+[data-theme=cherry] {
+  --bg1: 74 13 34; --bg2: 20 6 12; --isl1: rgb(42 8 20 / 0.66); --isl2: rgb(20 4 10 / 0.74); --pop: rgb(38 10 20); --pop2: rgb(51 12 26); --popline: rgb(125 44 68);
+  --accent: #ff5c77; --accent2: #ff8f8a; --on-accent: #2e030c; --ink: #fff0f2; --dim: #d6aab4; --faint: #b08590; --amber: #f0c27a;
+  --line: rgb(255 92 119 / 0.16); --lift: rgb(255 240 242 / 0.08); --lift2: rgb(255 240 242 / 0.15);
+  --w1: #c01c42; --w2: #7a1038; --w3: #d8663a; --w4: #8a1a68; --aura: 30%;
+}
+[data-theme=onyx] {
+  --bg1: 28 27 25; --bg2: 7 7 7; --isl1: rgb(21 20 18 / 0.66); --isl2: rgb(11 10 10 / 0.74); --pop: rgb(19 18 17); --pop2: rgb(27 24 19); --popline: rgb(75 66 51);
+  --accent: #e9c27a; --accent2: #f5deb0; --on-accent: #221702; --ink: #faf6ee; --dim: #bdb5a6; --faint: #948c7e; --amber: #e9c27a;
+  --line: rgb(233 194 122 / 0.16); --lift: rgb(250 246 238 / 0.08); --lift2: rgb(250 246 238 / 0.15);
+  --w1: #8a6a2c; --w2: #3c3832; --w3: #a87f3a; --w4: #2c2a30; --aura: 30%;
+}
+[data-theme=cream] {
+  --bg1: 240 223 202; --bg2: 251 245 236; --isl1: rgb(255 250 243 / 0.8); --isl2: rgb(255 246 234 / 0.64); --pop: rgb(255 250 242); --pop2: rgb(251 238 219); --popline: rgb(221 197 166);
+  --accent: #a84f22; --accent2: #a8590f; --on-accent: #fff; --ink: #33221a; --dim: #6b5346; --faint: #725a4c; --amber: #b8690a;
+  --line: rgb(51 34 26 / 0.15); --lift: rgb(51 34 26 / 0.07); --lift2: rgb(51 34 26 / 0.13);
+  --w1: #f0b27a; --w2: #e8c99a; --w3: #e89a82; --w4: #f5d68a; --aura: 24%;
+}
+[data-theme=sakura] {
+  --bg1: 251 215 228; --bg2: 253 243 248; --isl1: rgb(255 246 250 / 0.8); --isl2: rgb(255 242 248 / 0.64); --pop: rgb(255 247 251); --pop2: rgb(251 230 244); --popline: rgb(238 191 213);
+  --accent: #c42468; --accent2: #a845cf; --on-accent: #fff; --ink: #3a1730; --dim: #78506a; --faint: #7c556e; --amber: #c2570c;
+  --line: rgb(58 23 48 / 0.15); --lift: rgb(58 23 48 / 0.07); --lift2: rgb(58 23 48 / 0.13);
+  --w1: #ff9fc4; --w2: #d3a6f5; --w3: #ffc2b0; --w4: #f7b0e0; --aura: 24%;
+}
+[data-theme=sky] {
+  --bg1: 201 227 251; --bg2: 241 248 254; --isl1: rgb(248 252 255 / 0.8); --isl2: rgb(241 249 255 / 0.64); --pop: rgb(248 252 255); --pop2: rgb(227 242 253); --popline: rgb(174 207 235);
+  --accent: #1668d6; --accent2: #0a7f9e; --on-accent: #fff; --ink: #10243d; --dim: #455f7c; --faint: #4c6580; --amber: #c26a00;
+  --line: rgb(16 36 61 / 0.15); --lift: rgb(16 36 61 / 0.07); --lift2: rgb(16 36 61 / 0.13);
+  --w1: #86c2ff; --w2: #9be4ea; --w3: #b9b4ff; --w4: #ffd9a8; --aura: 24%;
+}
+[data-theme=matcha] {
+  --bg1: 214 231 198; --bg2: 246 248 238; --isl1: rgb(251 253 245 / 0.8); --isl2: rgb(246 250 236 / 0.64); --pop: rgb(251 253 244); --pop2: rgb(234 243 218); --popline: rgb(189 210 164);
+  --accent: #3c7a2c; --accent2: #5f7410; --on-accent: #fff; --ink: #1f2c17; --dim: #50613f; --faint: #566546; --amber: #a86a00;
+  --line: rgb(31 44 23 / 0.15); --lift: rgb(31 44 23 / 0.07); --lift2: rgb(31 44 23 / 0.13);
+  --w1: #a9d68a; --w2: #e0dc8a; --w3: #8fd0ac; --w4: #f2c99a; --aura: 24%;
 }

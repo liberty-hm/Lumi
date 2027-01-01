@@ -1,6 +1,10 @@
 //! Настройки: значения по умолчанию, проверка и хранение одной строкой JSON.
 use serde_json::{Map, Value, json};
 
+/// Темы из ui/themes.css
+const DARK: [&str; 11] = ["violet", "aurora", "neon", "ember", "abyss", "cherry", "onyx", "midnight", "forest", "rose", "graphite"];
+const LIGHT: [&str; 5] = ["light", "cream", "sakura", "sky", "matcha"];
+
 pub struct Settings(Map<String, Value>);
 
 fn defaults() -> Map<String, Value> {
@@ -17,12 +21,12 @@ fn valid(key: &str, v: &Value) -> bool {
     let one_of = |list: &[&str]| v.as_str().is_some_and(|s| list.contains(&s));
     let within = |a: u64, b: u64| v.as_u64().is_some_and(|n| (a..=b).contains(&n));
     match key {
-        "theme" => one_of(&["violet", "midnight", "forest", "rose", "graphite", "light"]),
+        "theme" => one_of(&DARK) || one_of(&LIGHT),
         "accent" => v.as_str().is_some_and(|s| {
             s.is_empty() || (s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit()))
         }),
         "glass" => within(60, 100),
-        "wallpaper" => one_of(&["doodles", "none"]),
+        "wallpaper" => one_of(&["doodles", "cats", "space", "garden", "waves", "peaks", "shapes", "glow", "none"]),
         "wall" => within(20, 100),
         "sleep" => within(0, 240),
         "pages" => one_of(&["auto", "light", "dark"]),
@@ -55,6 +59,10 @@ impl Settings {
         }
         ok
     }
+    /// Светлая ли тема: от этого зависит рамка окна Windows
+    pub fn light(&self) -> bool {
+        LIGHT.contains(&self.str("theme"))
+    }
     pub fn str(&self, key: &str) -> &str {
         self.0[key].as_str().unwrap_or("")
     }
@@ -81,5 +89,16 @@ mod tests {
         assert!(s.json().get("evil").is_none());
         assert_eq!(Settings::parse(Some("мусор")).num("glass"), 88);
         assert!(!Settings::parse(None).set("accent", json!("#я2345")));
+    }
+
+    #[test]
+    fn every_theme_is_drawn() {
+        let css = include_str!("../ui/themes.css");
+        for id in DARK.iter().chain(&LIGHT) {
+            let at = css.find(&format!("[data-theme={id}] {{")).unwrap_or_else(|| panic!("нет темы {id}"));
+            let body = &css[at..at + css[at..].find('}').unwrap()];
+            // Дуги углов меню рисует rim.rs, а он понимает только запись rgb(r g b)
+            assert!(body.contains("--popline: rgb("), "{id}");
+        }
     }
 }
