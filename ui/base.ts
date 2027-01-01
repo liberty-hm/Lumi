@@ -1,4 +1,4 @@
-interface Tab { id: number; url: string; title: string; icon: string; loading: boolean; waiting: boolean; blank: boolean; inner: boolean; asleep: boolean; closing: boolean; pinned: boolean; muted: boolean; sound: boolean; played: boolean; loud: number; private: boolean; asks: boolean }
+interface Tab { id: number; url: string; title: string; icon: string; loading: boolean; waiting: boolean; blank: boolean; inner: boolean; asleep: boolean; closing: boolean; pinned: boolean; muted: boolean; sound: boolean; played: boolean; loud: number; private: boolean; asks: boolean; spot: [number, number] | null }
 interface Site { url: string; title: string }
 
 const host = (window as any).chrome.webview;
@@ -47,6 +47,7 @@ const paths: Record<string, string> = {
   low: "m3.500 6 4.500 4.500 4.500-4.500",
   swap: "M3.500 5h9M10 2.500 12.500 5 10 7.500M12.500 11h-9M6 8.500 3.500 11 6 13.500",
   split: "M2 3h12v10H2zM8 3v10",
+  desk: "M2 3.500h6v4.500H2zM10 3h4v3.500h-4zM2.500 10h4v3h-4zM8.500 8.500H14V13H8.500z",
   float: "M2 3h12v10H2zM8.500 8h4v3.500h-4z",
   forward: "m6 3 5 5-5 5",
   reload: "M13 8a5 5 0 1 1-1.500-3.600M13 2v3h-3",

@@ -1,6 +1,21 @@
 /** Две страницы рядом: полосы, куда бросают вкладку, граница между страницами и полоска над открытой. */
 const pairOf = (id: number) => state?.pairs.find((p) => p[0] === id || p[1] === id);
 const sited = (t?: Tab | null) => !!t && !t.inner && !t.blank;
+/** Выбор страницы, которая встанет рядом с этой вкладкой */
+function pairMenu(id: number) {
+  const row = rows.get(id), list = omni.tabs.filter((t) => t.id !== id && sited(t)), mate = pairOf(id)?.slice(0, 2).find((n) => n !== id);
+  if (!row) return;
+  popMenu(row, [
+    el("div", "say", list.length ? "Какую страницу поставить рядом?" : "Открой ещё один сайт, и его можно будет поставить рядом"),
+    ...(list.length ? [el("hr")] : []),
+    ...list.map((t) => {
+      const b = item("split", t.title || pretty(t.url), "", () => send("pair", { id, text: "left", with: t.id }), t.id === mate);
+      b.firstElementChild!.replaceWith(siteIcon(t.url, t.icon));
+      b.title = t.url;
+      return b;
+    }),
+  ]);
+}
 /** Есть ли с чем поставить эту вкладку рядом */
 const canPair = (id: number) => sited(omni.active) && sited(omni.tabs.find((t) => t.id === id)) && (omni.active!.id !== id || omni.tabs.some((t) => t.id !== id && sited(t)));
 /** Верх страницы: те же числа, что TOP и BAR в src/app.rs */
@@ -20,7 +35,7 @@ let offered = false;
 
 /** Показывает полосы по краям страницы, пока над ней несут вкладку */
 function offerSides(on: boolean) {
-  if (on === offered) return;
+  if (on === offered || (on && deskIs !== "off")) return;
   offered = on;
   const top = pageTop() + 12, w = Math.min(190, innerWidth * .24), h = innerHeight - top - 12;
   for (const { side, e } of sides) {
@@ -32,10 +47,20 @@ function offerSides(on: boolean) {
     hole(side, { x, y: top, w, h });
   }
 }
-function carried(e: DragEvent, id: number) {
-  // Последнее событие приходит без координат
-  if (e.screenX || e.screenY) offerSides(e.clientY > pageTop() + 6 && canPair(id));
-}
+// Над сайтом вкладку ведут уже мимо нас: там своё окно, и события мыши получает оно. Поэтому полосы появляются,
+// когда вкладка ушла с верхней полосы, и прячутся, когда она вернулась
+let gone = 0, lastY = 0;
+document.addEventListener("dragover", (e) => {
+  if (!dragged) return;
+  clearTimeout(gone);
+  lastY = e.clientY;
+  offerSides(e.clientY > pageTop() && canPair(dragged));
+});
+document.addEventListener("dragleave", () => {
+  clearTimeout(gone);
+  // Вверх, за край окна, уносят не за этим
+  if (dragged && lastY > 12) gone = window.setTimeout(() => { if (dragged && canPair(dragged)) offerSides(true); }, 50);
+});
 
 // ---- граница
 

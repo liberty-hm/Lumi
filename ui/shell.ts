@@ -1,7 +1,7 @@
 interface State {
   tabs: Tab[]; active: number | null; back: boolean; forward: boolean;
   maximized: boolean; top: (Site & { icon: string })[]; tiles: string[]; closed: (Site & { icon: string })[]; bar: boolean; reopen: boolean; starred: boolean; shop: Shop;
-  pairs: [left: number, right: number, part: number][]; beside: number | null;
+  pairs: [left: number, right: number, part: number][]; beside: number | null; desk: boolean;
 }
 let state: State | null = null;
 
@@ -56,7 +56,6 @@ function makeRow(id: number): HTMLElement {
   row.ondragstart = () => { dragged = id; };
   row.ondragover = () => row.classList.toggle("over", dragged !== id);
   row.ondragleave = () => row.classList.remove("over");
-  row.ondrag = (e) => carried(e, id);
   row.ondragend = () => { dragged = 0; offerSides(false); };
   row.ondrop = () => {
     row.classList.remove("over");
@@ -81,8 +80,9 @@ function tabMenu(row: HTMLElement, id: number) {
     item("plus", "Новая вкладка справа", "", act("right")),
     el("hr"),
     ...(pairOf(id)
-      ? [...(state!.beside === id || (state!.beside !== null && state!.active === id) ? [item("swap", "Поменять местами", "", () => send("pair", { id, text: pairOf(id)![0] === id ? "right" : "left" }))] : []), item("split", "Развести вкладки", "", () => send("unpair", { id }))]
-      : [item("split", "Открыть рядом", "", () => send("pair", { id, text: "right" }), !canPair(id))]),
+      ? [...(state!.beside === id || (state!.beside !== null && state!.active === id) ? [item("swap", "Поменять местами", "", () => send("pair", { id, text: pairOf(id)![0] === id ? "right" : "left" }))] : []), item("full", "Развести вкладки", "", () => send("unpair", { id }))]
+      : []),
+    item("split", "Параллельный просмотр", "", () => pairMenu(id), !sited(t)),
     item("reload", "Обновить", "", act("reload"), t.inner),
     item("copy", "Дублировать", "", act("duplicate"), t.inner),
     item("pin", t.pinned ? "Открепить" : "Закрепить", "", act("pin"), t.inner || t.private),
@@ -149,7 +149,7 @@ function render(s: State & Shared) {
   $("grab").classList.toggle("on", shared!.grab);
   if (switched) { resetFields(); closeMenu(); }
   loading = !!tab?.loading;
-  document.body.className = `${s.maximized ? "maximized " : ""}${loading ? "loading" : ""}${tab?.private ? " private" : ""}${tab && !tab.inner ? " paged" : ""}`;
+  document.body.className = `${s.maximized ? "maximized " : ""}${loading ? "loading" : ""}${tab?.private ? " private" : ""}${tab && !tab.inner && !s.desk ? " paged" : ""}${deskIs !== "off" && !desk.hidden ? " desk" : ""}`;
   drawPair(s);
   if (changed) greet();
   $<HTMLButtonElement>("back").disabled = !s.back;
@@ -192,6 +192,7 @@ function render(s: State & Shared) {
   drawInner(tab?.inner ? tab.url : "");
   drawSites(s, changed);
   afterPage(tab, changed);
+  deskState(s);
 }
 
 /** Меняет значок кнопки, только если он другой */
@@ -355,7 +356,7 @@ document.addEventListener("mousedown", (e) => {
   const t = e.target as HTMLElement;
   if (e.button !== 0) return;
   if (t.dataset.edge) send("resize", { text: t.dataset.edge });
-  else if (!t.closest("button, label, .tab, #drop, #menu, #inner, #talk, #seek, #split, .side-drop")) send(e.detail === 2 ? "max" : "drag");
+  else if (!t.closest("button, label, .tab, #drop, #menu, #inner, #talk, #seek, #split, .side-drop, #desk")) send(e.detail === 2 ? "max" : "drag");
 });
 
 host.addEventListener("message", (e: any) => {
@@ -369,6 +370,9 @@ host.addEventListener("message", (e: any) => {
   else if (m.t === "downs") gotDowns(m);
   else if (m.t === "fly") aimDown();
   else if (m.t === "landed") catchDown();
+  else if (m.t === "card") gotCard(m);
+  else if (m.t === "desk") gotDesk(m);
+  else if (m.t === "desk_gone") deskGone();
   else if (m.t === "find") { if (m.next === undefined) openSeek(); else seekNext(m.next); }
   else if (m.t === "found") { if (seeking()) hits(m.n, m.at); }
   else if (m.t === "fresh") notice(`Готова новая версия Lumi: ${m.version}`, ["Обновить", () => send("update", { text: "go" })]);
@@ -379,7 +383,7 @@ host.addEventListener("message", (e: any) => {
   else if (m.t === "otp") gotCodes(m);
   else if (m.t === "play") gotPlay(m);
   else if (m.t === "art") gotArt(m);
-  else if (m.t === "sound") { gotSound(m); wallHears(); }
+  else if (m.t === "sound") { gotSound(m); wallHears(); deskHears(m.bands); }
   else if (m.t === "tr") gotTranslated(m);
   else if (m.t === "logins") gotLogins(m);
   else if (m.t === "pass") gotPass(m);

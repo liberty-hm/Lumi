@@ -230,7 +230,7 @@ let beatOn = false, beatLast = 0;
 
 /** Звук есть, и фон на виду: пятна начинают мягко дышать */
 function wallHears() {
-  if (beatOn || !shared?.settings.beat || !moving() || pageKey === "site" || $("wall").childElementCount < 4 || shared.settings.wallpaper === "none") return;
+  if (beatOn || !shared?.settings.beat || !moving() || (pageKey === "site" && deskIs !== "on") || $("wall").childElementCount < 4 || shared.settings.wallpaper === "none") return;
   beatOn = true;
   beatLast = 0;
   requestAnimationFrame(beatWall);
@@ -240,7 +240,7 @@ function wallHears() {
 function beatWall(now: number) {
   const dt = Math.min(.05, beatLast ? (now - beatLast) / 1000 : .016), spotsNow = document.querySelectorAll<HTMLElement>("#wall > i");
   beatLast = now;
-  const live = shared!.settings.beat && moving() && pageKey !== "site" && now - heardAt < 250;
+  const live = shared!.settings.beat && moving() && (pageKey !== "site" || deskIs === "on") && now - heardAt < 250;
   let most = 0;
   beats.forEach((was, i) => {
     const [a, b] = beatParts[i], want = live ? heard.slice(a, b).reduce((s, v) => s + v, 0) / (b - a) : 0;

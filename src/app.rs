@@ -162,6 +162,8 @@ struct Fade {
     since: Instant,
 }
 
+/// Через сколько после открытия страница снимается для стола
+const SNAP: Duration = Duration::from_millis(2500);
 const FADE: Duration = Duration::from_millis(90);
 /// Дольше уже открытую страницу не ждём: занятая скриптами может не рисовать секундами, а прежний её кадр у движка есть
 const SWITCH: u64 = 90;
@@ -324,6 +326,8 @@ struct Tab {
     named: (String, String),
     hush: bool,
     seen: Instant,
+    /// Где её карточка лежит на столе, если карточки двигали
+    spot: Option<(f64, f64)>,
 }
 
 impl Tab {
@@ -428,6 +432,13 @@ struct App {
     /// Ждём, пока на этой вкладке выделят текст: он сразу скопируется
     grab: Option<(u64, u64)>,
     grabs: u64,
+    /// Открыт стол с карточками вкладок: страницы стоят за краем окна
+    desk: bool,
+    /// Со стола ушли: интерфейс уберёт его, когда страница встанет на место
+    desk_out: bool,
+    /// Когда снять открытую страницу для стола и когда снимали в последний раз
+    snap_at: Option<Instant>,
+    snapped: Option<Instant>,
     /// Что переводим, чем это кончилось и откуда ждём ответ
     phrase: String,
     translated: String,
@@ -703,6 +714,10 @@ pub fn run(dir: PathBuf) -> ! {
         engine: 0,
         grab: None,
         grabs: 0,
+        desk: false,
+        desk_out: false,
+        snap_at: None,
+        snapped: None,
         phrase: String::new(),
         translated: String::new(),
         translating: None,
@@ -778,6 +793,12 @@ pub fn run(dir: PathBuf) -> ! {
         (t.title, t.icon, t.pinned) = (s.title, s.icon, s.pinned);
     }
     if restore {
+        let spots: Vec<(usize, f64, f64)> = app.store.get("spots").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        for (i, x, y) in spots {
+            if let Some(t) = app.tabs.get_mut(i) {
+                t.spot = Some((x, y));
+            }
+        }
         let pairs: Vec<(usize, usize, f64)> = app.store.get("pairs").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         for (l, r, part) in pairs {
             if let (Some(l), Some(r)) = (app.tabs.get(l).map(|t| t.id), app.tabs.get(r).map(|t| t.id))
@@ -876,6 +897,7 @@ pub fn run(dir: PathBuf) -> ! {
                 .chain(app.veil.filter(|_| app.below.is_none()))
                 .chain(app.tabs.iter().filter_map(|t| t.tools.as_ref()?.force))
                 .chain(app.tasks_at)
+                .chain(app.snap_at)
                 .chain((app.fade.is_some() || app.fly.is_some() || app.tools().is_some_and(|t| t.roll.is_some()) || app.rolling || app.holes.iter().any(Hole::moving)).then(|| Instant::now() + Duration::from_millis(8)))
                 .min();
             *flow = ControlFlow::WaitUntil(leaving.map_or(wait, |at| at.min(wait)));
@@ -998,6 +1020,9 @@ impl App {
             }
             Ev::Finished(id, nav, ok) => {
                 self.refresh(id);
+                if self.active == Some(id) {
+                    self.snap_at = Some(Instant::now() + SNAP);
+                }
                 let Some(t) = self.tab_mut(id) else { return };
                 // Поисковики сначала отдают пустую страницу, а она сразу ведёт дальше: ждём следующую
                 if t.nav != 0 && nav != t.nav {
@@ -1276,6 +1301,7 @@ impl App {
                 }
             }
             Ev::QrReady => self.post(json!({"t": "qr"})),
+            Ev::Card(id, data) => self.post(json!({"t": "card", "id": id, "data": data})),
             Ev::Shot(data, cut) => self.post(json!({"t": "shot", "data": data, "cut": cut})),
             Ev::Filled(id, host, true) => {
                 if !self.active.and_then(|id| self.tab(id)).is_some_and(|t| t.private) {
@@ -1487,8 +1513,24 @@ impl App {
             "bubble_at" => self.place_bubble(["x", "y", "w", "h"].map(|k| m[k].as_f64().unwrap_or(0.0))),
             "unfocus" => self.focus(),
             "page" => self.open_inner(arg),
-            "pair" => self.pair(id, arg == "left"),
+            "pair" => self.pair(id, arg == "left", m["with"].as_u64()),
             "unpair" => self.unpair(id),
+            "desk" => match arg {
+                "toggle" => self.open_desk(),
+                "spots" => {
+                    for s in m["list"].as_array().into_iter().flatten() {
+                        let at = s[1].as_f64().zip(s[2].as_f64()).map(|(x, y)| (x.clamp(-1e5, 1e5), y.clamp(-1e5, 1e5)));
+                        if let Some(t) = s[0].as_u64().and_then(|id| self.tab_mut(id)) {
+                            t.spot = at;
+                        }
+                    }
+                    self.touch();
+                }
+                "on" => self.desk_opened(),
+                "off" => self.activate(if self.tab(id).is_some() { id } else { self.active.unwrap_or(0) }),
+                "snap" if self.snapped.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) => self.snap(),
+                _ => {}
+            },
             "part" => {
                 if let (Some(a), Some(_), Some(v)) = (self.active, self.beside, m["v"].as_f64())
                     && let Some(p) = self.pairs.iter_mut().find(|p| p.has(a))
@@ -2000,6 +2042,7 @@ impl App {
             Shortcut::Settings => self.open_inner("settings"),
             Shortcut::History => self.open_inner("history"),
             Shortcut::Tasks => self.want_solo = true,
+            Shortcut::Desk => self.open_desk(),
             Shortcut::Bookmarks => self.open_inner("bookmarks"),
             Shortcut::BookmarkBar => self.message(&json!({"t": "set", "key": "bar", "value": !self.settings.on("bar")})),
             Shortcut::Bookmark => {
@@ -2125,6 +2168,7 @@ impl App {
             named: Default::default(),
             hush: false,
             seen: Instant::now(),
+            spot: None,
         };
         let at = after.and_then(|a| self.tabs.iter().position(|t| t.id == a)).map_or(self.tabs.len(), |i| i + 1).max(self.pins());
         self.tabs.insert(at, tab);
@@ -2190,6 +2234,10 @@ impl App {
         if self.tab(id).is_none() {
             return;
         }
+        if std::mem::take(&mut self.desk) {
+            self.desk_out = true;
+        }
+        self.snap_at = Some(Instant::now() + SNAP);
         if self.fullscreen && self.active != Some(id) {
             self.set_fullscreen(false);
         }
@@ -2328,6 +2376,55 @@ impl App {
         if self.tab(id).is_some_and(Tab::blank) { self.focus_field("find") } else { self.focus() }
     }
 
+    // ---- стол
+
+    /// Просит снимки того, что на экране, и зовёт интерфейс открыть стол; второй раз — вернуться к странице
+    fn open_desk(&mut self) {
+        if self.desk {
+            return self.post(json!({"t": "desk", "go": "back"}));
+        }
+        self.finish_closing();
+        self.close_bubble();
+        self.ungrab();
+        self.set_fullscreen(false);
+        if let Some(r) = self.reveal.as_ref().map(|r| r.tab) {
+            self.show_page(r);
+        }
+        self.settle();
+        if self.push {
+            self.push_state();
+        }
+        let ids: Vec<u64> = [self.active, self.beside].into_iter().flatten()
+            .filter(|id| self.tab(*id).and_then(|t| t.view.as_ref()).is_some_and(|v| webview::card(&v.web, *id, &self.bus).is_ok()))
+            .collect();
+        self.post(json!({"t": "desk", "go": "open", "ids": ids}));
+    }
+
+    /// Снимки уже нарисованы под страницами: сами страницы уходят за край окна и там живут дальше
+    fn desk_opened(&mut self) {
+        if let Some(r) = self.reveal.as_ref().map(|r| r.tab) {
+            self.show_page(r);
+        }
+        self.settle();
+        (self.desk, self.desk_out, self.push) = (true, false, true);
+        self.layout();
+        self.focus_shell();
+    }
+
+    /// Запоминает, как выглядит открытая страница: когда она уйдёт с экрана, снять её уже не выйдет
+    fn snap(&mut self) {
+        self.snap_at = None;
+        if self.desk || self.fullscreen || self.reveal.is_some() || self.fade.is_some() || self.window.is_minimized() {
+            return;
+        }
+        self.snapped = Some(Instant::now());
+        for id in [self.active, self.beside].into_iter().flatten() {
+            if let Some(v) = self.tab(id).filter(|t| !t.waiting).and_then(|t| t.view.as_ref()) {
+                let _ = webview::card(&v.web, id, &self.bus);
+            }
+        }
+    }
+
     /// Со вкладки ушли: проверяем недописанное и отправляем видео в окошко
     fn left(&self, id: u64) {
         if let Some(v) = self.tab(id).and_then(|t| t.view.as_ref()) {
@@ -2347,11 +2444,13 @@ impl App {
     }
 
     /// Ставит вкладку слева или справа от открытой; если это она сама — рядом с той, что смотрели перед ней
-    fn pair(&mut self, id: u64, left: bool) {
+    fn pair(&mut self, id: u64, left: bool, with: Option<u64>) {
         self.finish_closing();
         let site = |t: &&Tab| !t.inner() && !t.blank();
         let Some(active) = self.active else { return };
-        let other = if id == active {
+        let other = if with.is_some() {
+            with.filter(|w| *w != id)
+        } else if id == active {
             self.tabs.iter().filter(site).filter(|t| t.id != id).max_by_key(|t| (self.beside == Some(t.id), t.seen)).map(|t| t.id)
         } else {
             Some(active)
@@ -2368,7 +2467,9 @@ impl App {
             self.push = true;
             return self.touch();
         }
-        self.unpair(active);
+        for one in [id, other] {
+            self.unpair(one);
+        }
         self.settle();
         self.uncover();
         self.pairs.retain(|p| !p.has(id) && !p.has(other));
@@ -2811,6 +2912,13 @@ impl App {
             self.fly = None;
             self.post(json!({"t": "landed"}));
         }
+        if self.desk_out && self.reveal.is_none() && self.fade.is_none() && self.veil.is_none() {
+            self.desk_out = false;
+            self.post(json!({"t": "desk_gone"}));
+        }
+        if self.snap_at.is_some_and(|at| at <= Instant::now()) {
+            self.snap();
+        }
         // Страница, под которой видна ещё одна, сначала проявляется до конца
         if self.below.is_none() && self.veil.is_some_and(|at| at <= Instant::now()) {
             self.dissolve();
@@ -3007,7 +3115,7 @@ impl App {
         let y = self.page_top();
         let size = self.window.inner_size();
         let w = size.width as i32;
-        let shown = [self.active, self.beside].into_iter().flatten().filter_map(|id| self.tab(id)?.host);
+        let shown = [self.active, self.beside].into_iter().flatten().filter(|_| !self.desk).filter_map(|id| self.tab(id)?.host);
         let hosts: Vec<HWND> = shown.chain([&self.cover, &self.below].into_iter().flatten().flat_map(|c| [Some(c.host), c.mate.map(|m| m.0)]).flatten()).collect();
         let radius = self.scale(DROP_RADIUS);
         let holes: Vec<(&str, [i32; 4])> = self.holes.iter()
@@ -3270,8 +3378,16 @@ impl App {
             self.active = None;
             let back = t_back.filter(|o| self.tab(*o).is_some());
             match near.or(back).or(self.tabs.get(i).or(self.tabs.last()).map(|t| t.id)) {
-                Some(next) => self.activate(next),
+                Some(next) => {
+                    // Закрыли карточку на столе: стол остаётся
+                    let desk = self.desk;
+                    self.activate(next);
+                    if desk {
+                        self.desk_opened();
+                    }
+                }
                 None => {
+                    self.desk_out |= std::mem::take(&mut self.desk);
                     self.leave_cover();
                     self.focus();
                 }
@@ -3329,7 +3445,7 @@ impl App {
             for &(t, host, x, pw) in &shown {
                 // Страница за краем окна дорисовывает первый кадр
                 let waits = self.reveal.is_some() && (Some(t.id) == self.active || self.joint);
-                let _ = SetWindowPos(host, Some(HWND_TOP), if waits { -4 * w } else { x }, y, pw, ph, SWP_NOACTIVATE);
+                let _ = SetWindowPos(host, Some(HWND_TOP), if waits || self.desk { -4 * w } else { x }, y, pw, ph, SWP_NOACTIVATE);
                 if wide || turned {
                     underlay(host, if wide { 0 } else { UNDER });
                 }
@@ -3355,7 +3471,7 @@ impl App {
     fn focus(&self) {
         // Пока страница ждёт ответа, печатают в вопрос
         let asking = self.asks.iter().any(|a| Some(a.tab) == self.active && a.stops());
-        let page = self.active.filter(|_| !asking).and_then(|id| self.tab(id)).and_then(|t| t.view.as_ref());
+        let page = self.active.filter(|_| !asking && !self.desk).and_then(|id| self.tab(id)).and_then(|t| t.view.as_ref());
         if let Some(v) = page.or(self.shell_ctl.as_ref()).filter(|_| self.window.is_visible() && !in_background()) {
             let _ = unsafe { v.ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
         }
@@ -4374,7 +4490,7 @@ impl App {
     fn tabs_json(&self) -> Vec<Value> {
         self.tabs
             .iter()
-            .map(|t| json!({"id": t.id, "url": t.url, "title": t.title, "icon": t.icon, "loading": t.loading, "waiting": t.waiting, "blank": t.blank(), "inner": t.inner(), "closing": self.closing.is_some_and(|(id, _)| id == t.id), "private": t.private, "pinned": t.pinned, "muted": t.muted, "sound": t.sounds(), "played": t.played && t.view.is_some() && !t.asleep, "loud": t.loud, "asks": self.asks.iter().any(|a| a.tab == t.id) || self.drafts.iter().any(|d| d.1 == t.id), "asleep": !t.inner() && (t.asleep || t.host.is_none())}))
+            .map(|t| json!({"id": t.id, "url": t.url, "title": t.title, "icon": t.icon, "loading": t.loading, "waiting": t.waiting, "blank": t.blank(), "inner": t.inner(), "closing": self.closing.is_some_and(|(id, _)| id == t.id), "private": t.private, "pinned": t.pinned, "muted": t.muted, "sound": t.sounds(), "played": t.played && t.view.is_some() && !t.asleep, "loud": t.loud, "spot": t.spot, "asks": self.asks.iter().any(|a| a.tab == t.id) || self.drafts.iter().any(|d| d.1 == t.id), "asleep": !t.inner() && (t.asleep || t.host.is_none())}))
             .collect()
     }
 
@@ -4437,7 +4553,7 @@ impl App {
             self.post_solo(&json!({"t": "state", "solid": self.solid, "settings": self.settings.json(), "tabs": self.tabs_json()}));
         }
         self.post(json!({
-            "pairs": pairs, "beside": self.beside.filter(|_| !self.fullscreen), "grab": self.grab.is_some(), "ask": ask, "zoom": zoom, "rights": self.rights, "home": self.home, "fresh": fresh, "ads": ads, "t": "state", "solid": self.solid, "dark": self.dark_on(), "lit": lit, "bright": self.lit, "otp": self.otp.names(), "passes": self.passes.names(), "pass_never": self.passes.never, "otp_lock": self.otp.lock, "otp_saved": self.otp.saved, "shop": shop, "tabs": self.tabs_json(), "active": self.active, "back": back, "forward": forward,
+            "pairs": pairs, "beside": self.beside.filter(|_| !self.fullscreen), "grab": self.grab.is_some(), "ask": ask, "zoom": zoom, "rights": self.rights, "home": self.home, "fresh": fresh, "ads": ads, "t": "state", "solid": self.solid, "dark": self.dark_on(), "lit": lit, "bright": self.lit, "otp": self.otp.names(), "passes": self.passes.names(), "pass_never": self.passes.never, "otp_lock": self.otp.lock, "otp_saved": self.otp.saved, "shop": shop, "tabs": self.tabs_json(), "desk": self.desk, "active": self.active, "back": back, "forward": forward,
             "maximized": self.window.is_maximized(), "top": top, "tiles": if start { self.tiles() } else { vec![] }, "closed": closed, "bar": self.bar(), "reopen": !self.closed.is_empty(), "starred": starred,
             "settings": self.settings.json(), "extensions": self.extensions_json, "downloads": downloads, "version": env!("CARGO_PKG_VERSION"),
         }));
@@ -4486,6 +4602,8 @@ impl App {
         let at = |id: u64| self.tabs.iter().filter(|t| !t.inner() && !t.private).position(|t| t.id == id);
         let pairs: Vec<Value> = self.pairs.iter().filter_map(|p| Some(json!([at(p.left)?, at(p.right)?, p.part]))).collect();
         let _ = self.store.set("pairs", &Value::from(pairs).to_string());
+        let spots: Vec<Value> = self.tabs.iter().filter_map(|t| Some(json!([at(t.id)?, t.spot?.0, t.spot?.1]))).collect();
+        let _ = self.store.set("spots", &Value::from(spots).to_string());
         // Закрытые вкладки — тоже история: без неё не храним
         let keep = if self.settings.on("history") { self.closed.len().saturating_sub(10) } else { self.closed.len() };
         let closed: Vec<Value> = self.closed[keep..].iter().map(|t| json!({"url": t.url, "title": t.title, "icon": t.icon})).collect();

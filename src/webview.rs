@@ -17,6 +17,7 @@ use windows::{
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Shortcut {
+    Desk,
     Tasks,
     NewTab,
     Address,
@@ -135,6 +136,8 @@ pub enum Ev {
     /// Снимок открытой страницы для чтения QR
     /// Снимок страницы и место на нём, если нужно прочитать только его
     Shot(String, serde_json::Value),
+    /// Снимок вкладки для стола
+    Card(u64, String),
     /// Скрипт анимации подключён к вкладке: её номер и ключ, по которому его можно убрать
     Script(u64, String),
 }
@@ -547,6 +550,7 @@ fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Shortcut> {
         (0xBC, true, false, false) => Settings, // запятая
         (0x48, true, false, false) => History,
         (0x1B, false, true, false) => Tasks, // Shift+Esc
+        (0x51, true, false, false) => Desk, // Q
         (0x4A, true, false, false) => Downloads, // J
         (0x44, true, false, false) => Bookmark,
         (0x4F, true, true, false) => Bookmarks, // O
@@ -611,6 +615,21 @@ pub fn shot(web: &ICoreWebView2, cut: serde_json::Value, bus: &Bus) -> Result<()
             Ok(())
         }));
         web.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &s, &done)
+    }
+}
+
+/// Снимает страницу для стола: сжатой картинкой
+pub fn card(web: &ICoreWebView2, id: u64, bus: &Bus) -> Result<()> {
+    let bus = bus.clone();
+    unsafe {
+        let s = SHCreateMemStream(None).ok_or_else(windows::core::Error::empty)?;
+        let from = s.clone();
+        let done = CapturePreviewCompletedHandler::create(Box::new(move |r| {
+            let data = r.and_then(|()| from.Seek(0, STREAM_SEEK_SET, None)).map(|()| read_uri(&from, 32 << 20));
+            bus.send(Ev::Card(id, data.unwrap_or_default()));
+            Ok(())
+        }));
+        web.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, &s, &done)
     }
 }
 
