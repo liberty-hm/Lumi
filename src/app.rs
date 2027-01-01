@@ -41,7 +41,7 @@ use crate::{
     crx::{self, Pack},
     dark::{self, Styles},
     down::{self, Downs},
-    find, float, home, translate, update,
+    find, float, home, sound, translate, update,
     fatal, input, warn,
     otp::{self, Otp},
     pass::{Offer, Passes, Typed},
@@ -255,6 +255,8 @@ struct Tab {
     /// Закреплённые стоят в начале полосы и занимают место одного значка
     pinned: bool,
     muted: bool,
+    /// Сейчас в ней играет звук
+    sound: bool,
     /// Инкогнито: ни истории, ни сеанса, а данные сайтов движок держит в памяти до закрытия последней такой вкладки
     private: bool,
     /// Последний начатый переход и тот, чей документ сейчас во вкладке
@@ -288,6 +290,9 @@ struct Tab {
 }
 
 impl Tab {
+    fn sounds(&self) -> bool {
+        self.sound && !self.muted && self.view.is_some()
+    }
     /// Вкладка без страницы: её содержимое рисует сам интерфейс (стартовый экран, настройки, история)
     fn inner(&self) -> bool {
         (self.url.is_empty() || self.url.starts_with(INNER)) && self.popup.is_none() && self.host.is_none()
@@ -317,6 +322,9 @@ struct App {
     passes: Passes,
     /// Спросить, сохранить ли пароль
     offers: Vec<Offer>,
+    /// Слушает музыку для волны на вкладке, только пока она видна
+    ear: Option<sound::Ear>,
+    engine: u32,
     /// Ждём, пока на этой вкладке выделят текст: он сразу скопируется
     grab: Option<(u64, u64)>,
     grabs: u64,
@@ -539,6 +547,8 @@ pub fn run(dir: PathBuf) -> ! {
         otp: Otp::load(&store),
         passes: Passes::load(&store),
         offers: vec![],
+        ear: None,
+        engine: 0,
         grab: None,
         grabs: 0,
         phrase: String::new(),
@@ -738,6 +748,7 @@ impl App {
         while let Some(ev) = self.bus.next() {
             self.handle(ev);
         }
+        self.hear();
     }
 
     fn handle(&mut self, ev: Ev) {
@@ -760,6 +771,7 @@ impl App {
                 let mut engine = 0;
                 if unsafe { web.BrowserProcessId(&mut engine) }.is_ok() {
                     float::watch(engine);
+                    self.engine = engine;
                 }
                 let _ = profile::list_extensions(&web, &self.bus);
                 self.shell_ctl = Some(View { ctl, web });
@@ -871,6 +883,12 @@ impl App {
                 }
             }
             Ev::LoginLeft(id, false) => self.offer_login(id),
+            Ev::Sound(id, on) => {
+                if let Some(t) = self.tab_mut(id) {
+                    t.sound = on;
+                    self.push = true;
+                }
+            }
             Ev::Translate(id, said) => {
                 if self.active == Some(id) {
                     self.focus_shell();
@@ -880,10 +898,18 @@ impl App {
             Ev::Grabbed(id, n, got) => {
                 if self.grab.take_if(|g| *g == (id, n)).is_some() {
                     self.push = true;
-                    match got.as_deref() {
-                        None => self.notice("Здесь выдели текст как обычно и нажми Ctrl+C"),
-                        Some("") => self.notice("Копирование выключено"),
-                        Some(t) => self.copy_text(t),
+                    let cut: Value = serde_json::from_str(&got).unwrap_or_default();
+                    let text = cut["text"].as_str().unwrap_or("").to_owned();
+                    if cut.is_null() {
+                        self.notice("Копирование выключено");
+                    } else if !text.is_empty() {
+                        self.text_read(&text, true);
+                    } else if let Some(web) = self.active_web() {
+                        self.focus_shell();
+                        self.post(json!({"t": "read", "busy": true}));
+                        if webview::shot(&web, cut, &self.bus).is_err() {
+                            self.text_read("", false);
+                        }
                     }
                 }
             }
@@ -1022,7 +1048,7 @@ impl App {
                 }
             }
             Ev::QrReady => self.post(json!({"t": "qr"})),
-            Ev::Shot(data) => self.post(json!({"t": "shot", "data": data})),
+            Ev::Shot(data, cut) => self.post(json!({"t": "shot", "data": data, "cut": cut})),
             Ev::Filled(id, host, true) => {
                 if !self.active.and_then(|id| self.tab(id)).is_some_and(|t| t.private) {
                     self.otp.learn(&self.store, id, &host);
@@ -1086,7 +1112,7 @@ impl App {
                     && let Some(v) = &t.view
                 {
                     let from = if t.private || !otp::safe(&t.url) { String::new() } else { input::host(&t.url).to_owned() };
-                    if webview::shot(&v.web, &self.bus).is_err() {
+                    if webview::shot(&v.web, Value::Null, &self.bus).is_err() {
                         self.notice("Не получилось снять страницу");
                     }
                     self.otp_from = from;
@@ -1422,8 +1448,7 @@ impl App {
                     "tools" => self.shortcut(Shortcut::Tools(What::Open)),
                     "find" => self.shortcut(Shortcut::Find),
                     "pip" => self.float_video(),
-                    "grab" => self.grab_text(),
-                    "translate" => self.translate_page(),
+                    "grab" => self.grab_text(m["color"].as_str().unwrap_or("")),
                     "downloads" => self.shortcut(Shortcut::Downloads),
                     _ => {}
                 }
@@ -1472,6 +1497,18 @@ impl App {
                     self.translate(Some(to));
                 }
             }
+            "read" => self.text_read(arg, false),
+            "read_lib" => {
+                let pack = webview::base64;
+                self.post(json!({"t": "read_lib", "parts": [
+                    include_str!("../vendor/ocr/core.js"),
+                    pack(include_bytes!("../vendor/ocr/core.wasm.gz")),
+                    pack(include_bytes!("../vendor/ocr/rus.gz")),
+                    pack(include_bytes!("../vendor/ocr/eng.gz")),
+                    pack(include_bytes!("../vendor/ocr/ukr.gz")),
+                ]}));
+            }
+            "copy" => self.copy_text(arg),
             "tr_text" => {
                 let to = m["to"].as_str().filter(|to| self.settings.set("translate", (*to).into()));
                 if to.is_some() {
@@ -1759,6 +1796,7 @@ impl App {
             asleep: false,
             pinned: false,
             muted: false,
+            sound: false,
             private: false,
             nav: 0,
             doc: 0,
@@ -2947,18 +2985,29 @@ impl App {
         self.notice(if done { "Скопировано" } else { "Буфер обмена занят другой программой, попробуй ещё раз" });
     }
 
-    fn grab_text(&mut self) {
+    /// Текст из рамки прочитан: сразу в буфер и в окошко. `fresh` — окошка ещё нет, его нужно открыть
+    fn text_read(&self, text: &str, fresh: bool) {
+        if fresh {
+            self.focus_shell();
+        }
+        if !text.is_empty() {
+            self.copy_text(text);
+        }
+        self.post(json!({"t": "read", "text": text, "fresh": fresh}));
+    }
+
+    fn grab_text(&mut self, color: &str) {
         if self.grab.is_some() {
             return self.ungrab();
         }
         let Some((id, web)) = self.active.and_then(|id| self.tab(id)).filter(|t| !t.inner() && !t.blank()).and_then(|t| Some((t.id, t.view.as_ref()?.web.clone()))) else {
-            return self.notice("Открой сайт и выдели текст на нём");
+            return self.notice("Открой сайт и обведи текст на нём");
         };
         self.grabs += 1;
         self.grab = Some((id, self.grabs));
-        webview::grab(&web, id, self.grabs, &self.bus);
+        webview::grab(&web, id, self.grabs, color, &self.bus);
         self.focus();
-        self.notice("Выдели текст, и он сразу скопируется. Передумаешь — Esc");
+        self.notice("Обведи текст рамкой, и он скопируется. Передумаешь — Esc");
         self.push = true;
     }
 
@@ -2971,22 +3020,10 @@ impl App {
         }
     }
 
-    /// Кнопка перевода: берёт выделенное на странице, а если его нет — просит вписать текст
-    fn translate_page(&mut self) {
-        match self.active.and_then(|id| self.tab(id)).filter(|t| !t.inner() && !t.blank()).and_then(|t| Some((t.id, t.view.as_ref()?))) {
-            Some((id, v)) => webview::picked(&v.web, id, &self.bus),
-            None => {
-                self.focus_shell();
-                self.translate_text("", None);
-            }
-        }
-    }
-
     fn translate_text(&mut self, text: &str, to: Option<&str>) {
         self.phrase = text.trim().chars().take(translate::MOST).collect();
         if self.phrase.is_empty() {
-            self.translating = None;
-            return self.post(json!({"t": "tr", "ask": true, "to": self.settings.str("translate")}));
+            return;
         }
         self.translate(to);
     }
@@ -3366,6 +3403,18 @@ impl App {
         }
     }
 
+    /// Волна на вкладке: слушаем движок, только пока есть кому её показать
+    fn hear(&mut self) {
+        let want = self.engine != 0 && self.tabs.iter().any(Tab::sounds) && !self.window.is_minimized() && !self.fullscreen && self.motion();
+        if want != self.ear.is_some() {
+            let wake = self.bus.waker();
+            self.ear = want.then(|| sound::Ear::open(self.engine, move || { let _ = wake.send_event(()); }));
+        }
+        if let Some(bands) = self.ear.as_ref().and_then(sound::Ear::heard) {
+            self.post(json!({"t": "sound", "bands": bands}));
+        }
+    }
+
     /// Анимация включена и здесь, и в самой Windows
     fn motion(&self) -> bool {
         let mut on = windows::core::BOOL(1);
@@ -3417,7 +3466,7 @@ impl App {
     fn tabs_json(&self) -> Vec<Value> {
         self.tabs
             .iter()
-            .map(|t| json!({"id": t.id, "url": t.url, "title": t.title, "icon": t.icon, "loading": t.loading, "waiting": t.waiting, "blank": t.blank(), "inner": t.inner(), "closing": self.closing.is_some_and(|(id, _)| id == t.id), "private": t.private, "pinned": t.pinned, "muted": t.muted, "asks": self.asks.iter().any(|a| a.tab == t.id), "asleep": !t.inner() && (t.asleep || t.host.is_none())}))
+            .map(|t| json!({"id": t.id, "url": t.url, "title": t.title, "icon": t.icon, "loading": t.loading, "waiting": t.waiting, "blank": t.blank(), "inner": t.inner(), "closing": self.closing.is_some_and(|(id, _)| id == t.id), "private": t.private, "pinned": t.pinned, "muted": t.muted, "sound": t.sounds(), "asks": self.asks.iter().any(|a| a.tab == t.id), "asleep": !t.inner() && (t.asleep || t.host.is_none())}))
             .collect()
     }
 

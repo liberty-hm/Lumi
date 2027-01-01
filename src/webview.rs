@@ -87,9 +87,11 @@ pub enum Ev {
     /// Есть ли на новой странице поле пароля
     LoginLeft(u64, bool),
     /// Перевести выделенное на этой вкладке
+    /// Вкладка заиграла или замолчала
+    Sound(u64, bool),
     Translate(u64, String),
     /// Выделено для копирования: вкладка, какой это был раз и текст; `None` — выделить здесь нельзя
-    Grabbed(u64, u64, Option<String>),
+    Grabbed(u64, u64, String),
     /// Чем кончилась вставка пароля
     Logged(String),
     /// Сайт спрашивает, и страница ждёт ответа
@@ -117,7 +119,8 @@ pub enum Ev {
     /// Библиотека чтения QR загружена в интерфейс
     QrReady,
     /// Снимок открытой страницы для чтения QR
-    Shot(String),
+    /// Снимок страницы и место на нём, если нужно прочитать только его
+    Shot(String, serde_json::Value),
     /// Скрипт анимации подключён к вкладке: её номер и ключ, по которому его можно убрать
     Script(u64, String),
 }
@@ -340,6 +343,15 @@ fn setup_page(c: &ICoreWebView2Controller, id: u64, private: bool, ads: &Rc<Ads>
         w.add_SourceChanged(&SourceChangedEventHandler::create(Box::new(move |_, _| { b.send(Ev::Changed(id)); Ok(()) })), &mut tok)?;
         let b = bus.clone();
         w.add_HistoryChanged(&HistoryChangedEventHandler::create(Box::new(move |_, _| { b.send(Ev::Changed(id)); Ok(()) })), &mut tok)?;
+        let b = bus.clone();
+        w.cast::<ICoreWebView2_8>()?.add_IsDocumentPlayingAudioChanged(
+            &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |w, _| {
+                let on = w.and_then(|w| w.cast::<ICoreWebView2_8>().ok()).is_some_and(|w| flag(|p| w.IsDocumentPlayingAudio(p)));
+                b.send(Ev::Sound(id, on));
+                Ok(())
+            })),
+            &mut tok,
+        )?;
         // Переходы, которые остановил блокировщик, чтобы подключить скрипты: сразу за ними начнутся такие же
         let stopped = Rc::new(RefCell::new(vec![]));
         let (b, skip) = (bus.clone(), stopped.clone());
@@ -519,14 +531,14 @@ pub fn run_script(web: &ICoreWebView2, js: &str, then: impl FnOnce() + 'static) 
 }
 
 /// Снимает видимую часть страницы
-pub fn shot(web: &ICoreWebView2, bus: &Bus) -> Result<()> {
+pub fn shot(web: &ICoreWebView2, cut: serde_json::Value, bus: &Bus) -> Result<()> {
     let bus = bus.clone();
     unsafe {
         let s = SHCreateMemStream(None).ok_or_else(windows::core::Error::empty)?;
         let from = s.clone();
         let done = CapturePreviewCompletedHandler::create(Box::new(move |r| {
             let png = r.and_then(|()| from.Seek(0, STREAM_SEEK_SET, None)).map(|()| read_uri(&from, 64 << 20));
-            bus.send(Ev::Shot(png.unwrap_or_default()));
+            bus.send(Ev::Shot(png.unwrap_or_default(), cut.clone()));
             Ok(())
         }));
         web.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &s, &done)
@@ -557,19 +569,11 @@ fn aside(web: &ICoreWebView2, js: String, then: impl FnOnce(serde_json::Value) +
     });
 }
 
-/// Ждёт, пока на странице выделят текст
-pub fn grab(web: &ICoreWebView2, id: u64, n: u64, bus: &Bus) {
+/// Ждёт, пока на странице обведут место рамкой
+pub fn grab(web: &ICoreWebView2, id: u64, n: u64, color: &str, bus: &Bus) {
     let bus = bus.clone();
-    aside(web, script(include_str!("../ui/grab.js")), move |v| {
-        let barred = v["result"]["subtype"] == "null";
-        bus.send(Ev::Grabbed(id, n, (!barred).then(|| v["result"]["value"].as_str().unwrap_or("").to_owned())));
-    });
-}
-
-/// Переводит то, что выделено на странице; пустой ответ — ничего не выделено
-pub fn picked(web: &ICoreWebView2, id: u64, bus: &Bus) {
-    let bus = bus.clone();
-    aside(web, script(include_str!("../ui/picked.js")), move |v| bus.send(Ev::Translate(id, v["result"]["value"].as_str().unwrap_or("").to_owned())));
+    let js = format!("({})({})", script(include_str!("../ui/grab.js")).trim(), serde_json::json!(color));
+    aside(web, js, move |v| bus.send(Ev::Grabbed(id, n, v["result"]["value"].as_str().unwrap_or("").to_owned())));
 }
 
 pub fn ungrab(web: &ICoreWebView2) {

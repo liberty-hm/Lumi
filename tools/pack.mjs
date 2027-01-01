@@ -11,8 +11,8 @@ const root = join(import.meta.dirname, ".."), from = process.argv[2] ?? "target/
 const read = (p) => readFileSync(join(root, p)), name = (p) => read(p).toString("utf8").replace(/\r/g, "").trim();
 const licenses = [
   "Lumi распространяется по лицензии GNU GPL версии 3: в него встроены скрипты uBlock Origin с этой же лицензией.\nИсходный код лежит рядом с установщиком, в файле Lumi-source.zip: получивший Lumi имеет право и на него.",
-  "Встроенные проекты:\n- uBlock Origin 1.78.2, GPL-3.0, https://github.com/gorhill/uBlock\n- adblock-rust, MPL-2.0, https://github.com/brave/adblock-rust\n- Dark Reader, MIT, https://github.com/darkreader/darkreader\n- jsQR, Apache-2.0, https://github.com/cozmo/jsQR\n- библиотеки Rust из Cargo.lock, их лицензии указаны на https://crates.io",
-  `===== GNU GPL 3 =====\n\n${name("LICENSE")}`, `===== Dark Reader =====\n\n${name("vendor/darkreader-LICENSE")}`, `===== jsQR =====\n\n${name("vendor/jsqr-LICENSE")}`,
+  "Встроенные проекты:\n- uBlock Origin 1.78.2, GPL-3.0, https://github.com/gorhill/uBlock\n- adblock-rust, MPL-2.0, https://github.com/brave/adblock-rust\n- Dark Reader, MIT, https://github.com/darkreader/darkreader\n- jsQR, Apache-2.0, https://github.com/cozmo/jsQR\n- Tesseract, tesseract.js-core и tessdata_fast, Apache-2.0, https://github.com/tesseract-ocr\n- библиотеки Rust из Cargo.lock, их лицензии указаны на https://crates.io",
+  `===== GNU GPL 3 =====\n\n${name("LICENSE")}`, `===== Dark Reader =====\n\n${name("vendor/darkreader-LICENSE")}`, `===== jsQR =====\n\n${name("vendor/jsqr-LICENSE")}`, `===== Tesseract =====\n\n${name("vendor/ocr/LICENSE")}`,
 ].join("\n\n").replace(/\n/g, "\r\n");
 const files = [["lumi.exe", read(`${from}/lumi.exe`)], ["WebView2Loader.dll", read("vendor/WebView2Loader.dll")], ["Лицензии.txt", Buffer.from("\ufeff" + licenses)]];
 const list = Buffer.from(files.map(([n, d]) => `${n}\t${d.length}\n`).join("")), size = Buffer.alloc(4);

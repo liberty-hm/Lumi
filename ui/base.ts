@@ -1,4 +1,4 @@
-interface Tab { id: number; url: string; title: string; icon: string; loading: boolean; waiting: boolean; blank: boolean; inner: boolean; asleep: boolean; closing: boolean; pinned: boolean; muted: boolean; private: boolean; asks: boolean }
+interface Tab { id: number; url: string; title: string; icon: string; loading: boolean; waiting: boolean; blank: boolean; inner: boolean; asleep: boolean; closing: boolean; pinned: boolean; muted: boolean; sound: boolean; private: boolean; asks: boolean }
 interface Site { url: string; title: string }
 
 const host = (window as any).chrome.webview;
@@ -59,7 +59,6 @@ const paths: Record<string, string> = {
   lock: "M4 7.500h8v6H4zM5.500 7.500V5.200a2.500 2.500 0 0 1 5 0v2.300",
   user: "M8 8a2.700 2.700 0 1 0 0-5.400A2.700 2.700 0 0 0 8 8ZM3 13.500c.4-2.700 2.300-4 5-4s4.600 1.300 5 4",
   grab: "M2.500 5V2.500H5M11 2.500h2.500V5M13.500 11v2.500H11M5 13.500H2.500V11M5.500 5.500h5M8 5.500v5",
-  tongue: "M2 4h7.500M5.700 2.300V4M8 4c-.6 3-2.800 5.300-5.700 6.500M3.700 6.200c.7 1.700 1.900 3 3.500 3.900M7.600 13.700l3.200-7.200 3.200 7.200M8.700 11.300h4.200",
   eye: "M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8M8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4",
   code: "M5.5 4 1.5 8l4 4M10.5 4l4 4-4 4M9 2.5l-2 11",
   full: "M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4",

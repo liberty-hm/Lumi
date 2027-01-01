@@ -7,8 +7,7 @@ const actions: [string, string, string, string, boolean][] = [
   ["private", "mask", "Вкладка инкогнито", "Ctrl Shift T", false],
   ["downloads", "down", "Загрузки", "Ctrl J", false],
   ["find", "search", "Найти на странице", "Ctrl F", true],
-  ["grab", "grab", "Скопировать выделением", "", true],
-  ["translate", "tongue", "Перевести", "", false],
+  ["grab", "grab", "Скопировать текст рамкой", "", true],
   ["pip", "float", "Видео поверх окон", "", true],
   ["tools", "code", "Инструменты разработчика", "F12", true],
   ["fullscreen", "full", "Во весь экран", "F11", false],
@@ -88,7 +87,7 @@ function showDrop(history: Site[], url: string | null) {
   }
   for (const [act, icon, name, key, page] of actions) {
     if (text.length < 3 || !matches(name) || (page && (!omni.active || omni.active.inner))) continue;
-    rows.push({ icon: svg(icon), name, key, run: () => { resetFields(); act.startsWith("page:") ? send("page", { text: act.slice(5) }) : send("act", { text: act }); } });
+    rows.push({ icon: svg(icon), name, key, run: () => { resetFields(); act.startsWith("page:") ? send("page", { text: act.slice(5) }) : act === "grab" ? $("grab").click() : send("act", { text: act }); } });
   }
   omni.rows = rows;
   const drop = $("drop");

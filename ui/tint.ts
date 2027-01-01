@@ -42,7 +42,7 @@ function toHsl(r: number, g: number, b: number): Tone {
 
 /** Красит вкладку; яркость подгоняется, чтобы цвет было видно и в тёмной, и в светлой теме */
 function tint(row: HTMLElement, icon: string) {
-  if (!icon) { row.style.removeProperty("--ring"); row.style.removeProperty("--tint"); return; }
+  if (!icon) { delete row.dataset.tones; row.style.removeProperty("--ring"); row.style.removeProperty("--tint"); return; }
   let found = tones.get(icon);
   if (!found) {
     if (tones.size > 200) tones.clear();
@@ -50,6 +50,7 @@ function tint(row: HTMLElement, icon: string) {
   }
   found.then((list) => {
     if (row.dataset.icon !== icon) return; // значок уже сменился
+    row.dataset.tones = JSON.stringify(list);
     const paint = (alpha: string) => {
       const colors = list.length
         ? list.map(([h, s, l]) => `hsl(${h.toFixed()} ${(s * 100).toFixed()}% clamp(var(--tone-min), ${(l * 100).toFixed()}%, var(--tone-max)) / ${alpha})`)

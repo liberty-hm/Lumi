@@ -16,6 +16,7 @@ mod pass;
 mod profile;
 mod rim;
 mod settings;
+mod sound;
 mod store;
 mod tools;
 mod translate;

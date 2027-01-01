@@ -89,6 +89,7 @@ function render(s: State & Shared) {
     const appeared = on && !row.classList.contains("on");
     row.className = `tab${on ? " on" : ""}${t.waiting ? " loading" : ""}${t.asleep ? " asleep" : ""}${t.pinned ? " pin" : ""}${t.muted ? " muted" : ""}${t.asks ? " asks" : ""}${t.private && !t.blank ? " private" : ""}`;
     row.title = name;
+    soundOn(row, t.sound);
     row.children[1].textContent = name;
     const key = t.icon || t.url || (t.private ? "mask" : "");
     if (row.dataset.icon !== key) {
@@ -281,8 +282,7 @@ $("reload").onclick = () => send("act", { text: loading ? "stop" : "reload" });
 $("tabs").addEventListener("wheel", (e) => { $("tabs").scrollLeft += e.deltaY || e.deltaX; }, { passive: true });
 $("star").onclick = (e) => { e.preventDefault(); send("act", { text: "bookmark" }); };
 $("get").onclick = () => { if (menuAgain($("get"))) return; if (shopStep === "have") extMenu($("plugins")); else send("store_get"); };
-$("grab").onclick = () => { closeMenu(); send("act", { text: "grab" }); };
-$("tongue").onclick = () => { if (!menuAgain($("tongue"))) { byButton = true; send("act", { text: "translate" }); } };
+$("grab").onclick = () => { closeMenu(); send("act", { text: "grab", color: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() }); };
 $("codes").onclick = () => { if (!menuAgain($("codes"))) send("otp"); };
 $("moon").onclick = () => { closeMenu(); send("dark"); };
 $("moon").oncontextmenu = moonMenu;
@@ -335,13 +335,16 @@ host.addEventListener("message", (e: any) => {
   else if (m.t === "bye") windowCloses();
   else if (m.t === "notice") notice(m.text);
   else if (m.t === "otp") gotCodes(m);
+  else if (m.t === "sound") gotSound(m);
   else if (m.t === "tr") gotTranslated(m);
   else if (m.t === "logins") gotLogins(m);
   else if (m.t === "pass") gotPass(m);
   else if (m.t === "otp_no") { notice(m.text); if (shown.startsWith("[") && section === "otp") redraw(); }
   else if (m.t === "otp_shut") closeMenu();
   else if (m.t === "qr") qrReady?.();
-  else if (m.t === "shot") gotShot(m.data);
+  else if (m.t === "shot") m.cut ? readCut(m.data, m.cut) : gotShot(m.data);
+  else if (m.t === "read") gotRead(m);
+  else if (m.t === "read_lib") readerCame?.(m.parts);
   else if (m.t === "offer") offerMenu(m);
   else if (m.t === "bubble") showBubble(m.w, m.h);
   else if (m.t === "remove") removeMenu(m.id);
